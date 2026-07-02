@@ -74,7 +74,8 @@ export type Snapshot = {
     yourPermanents: Card[]
     oppPermanents: Card[]
     scrap: Card[]
-    deckCount: number
+    yourDeckCount: number
+    oppDeckCount: number
     pending: PendingView | null
     /** A card of yours bounced by an Exile that you may not play on your next turn; otherwise `null`. */
     frozenCard: Card | null
@@ -101,7 +102,8 @@ export class CuttleState {
     readonly yourPermanents: Observable<Card[]>
     readonly oppPermanents: Observable<Card[]>
     readonly scrap: Observable<Card[]>
-    readonly deckCount: Observable<number>
+    readonly yourDeckCount: Observable<number>
+    readonly oppDeckCount: Observable<number>
     readonly pending: Observable<PendingView | null>
     readonly frozenCard: Observable<Card | null>
     readonly gameOver: Observable<boolean>
@@ -124,7 +126,8 @@ export class CuttleState {
         this.yourPermanents = new Observable(initial.yourPermanents)
         this.oppPermanents = new Observable(initial.oppPermanents)
         this.scrap = new Observable(initial.scrap)
-        this.deckCount = new Observable(initial.deckCount)
+        this.yourDeckCount = new Observable(initial.yourDeckCount)
+        this.oppDeckCount = new Observable(initial.oppDeckCount)
         this.pending = new Observable(initial.pending)
         this.frozenCard = new Observable(initial.frozenCard)
         this.gameOver = new Observable(initial.gameOver)
@@ -148,7 +151,8 @@ export class CuttleState {
         this.yourPermanents.set(s.yourPermanents)
         this.oppPermanents.set(s.oppPermanents)
         this.scrap.set(s.scrap)
-        this.deckCount.set(s.deckCount)
+        this.yourDeckCount.set(s.yourDeckCount)
+        this.oppDeckCount.set(s.oppDeckCount)
         this.pending.set(s.pending)
         this.frozenCard.set(s.frozenCard)
         this.gameOver.set(s.gameOver)

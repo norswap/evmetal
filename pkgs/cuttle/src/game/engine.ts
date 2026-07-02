@@ -6,7 +6,7 @@ import { otherPlayer } from "#src/game/moves"
 import type { Phase, PointStackView, Snapshot } from "#src/game/state"
 
 // The authoritative rules engine for a single Cuttle match. It holds the complete hidden state (both hands,
-// deck order) and is the single source of truth: `apply` validates and mutates, `snapshot` produces a
+// both decks) and is the single source of truth: `apply` validates and mutates, `snapshot` produces a
 // redacted per-player view, and private information a move produces (a drawn card) is returned only to the
 // acting player. Illegal moves throw.
 //
@@ -21,8 +21,8 @@ import type { Phase, PointStackView, Snapshot } from "#src/game/state"
 /** A point card on the field together with the attachments (Thieves) stacked on it, on its owner's side. */
 type PointStack = { card: Card; attachments: Card[] }
 
-/** One player's tableau: their hand, their point stacks, and their permanent cards (Third Eye / Warden / Sovereign). */
-type Board = { hand: Card[]; points: PointStack[]; permanents: Card[] }
+/** One player's tableau: their own draw pile, hand, point stacks, and permanents (Third Eye / Warden / Sovereign). */
+type Board = { deck: Card[]; hand: Card[]; points: PointStack[]; permanents: Card[] }
 
 /** What the engine is suspended on between moves. */
 type Pending =
@@ -40,15 +40,14 @@ type Pending =
 
 const GOAL_BY_SOVEREIGNS = [21, 14, 10, 5, 0]
 
-/** Options for {@link CuttleEngine}: a pre-ordered `deck` (or `random`) plus the equal-value scuttle rule. */
-export type EngineOptions = { deck?: Card[]; random?: () => number; equalRankScuttle?: boolean }
+/** Options for {@link CuttleEngine}: pre-ordered per-player `decks` (or `random`) plus the equal-value scuttle rule. */
+export type EngineOptions = { decks?: [Card[], Card[]]; random?: () => number; equalRankScuttle?: boolean }
 
 function sameCard(a: Card, b: Card): boolean {
     return a.id === b.id
 }
 
 export class CuttleEngine {
-    private deck: Card[]
     private scrap: Card[] = []
     private boards: [Board, Board]
     private turn: PlayerIndex = 0
@@ -65,14 +64,13 @@ export class CuttleEngine {
     /** Cards drawn during the current `apply`, returned to the caller as private results. */
     private drawnThisApply: Card[] = []
 
-    /** Deals a fresh game: player 0 (moves first) gets 5 cards, player 1 (dealer) gets 6, rest form the deck. */
+    /** Deals a fresh game from each player's own deck: player 0 (moves first) draws 5, player 1 (dealer) draws 6. */
     constructor(opts: EngineOptions = {}) {
-        const deck = opts.deck ?? shuffle(makeDeck(), opts.random)
+        const decks = opts.decks ?? [shuffle(makeDeck(0), opts.random), shuffle(makeDeck(1), opts.random)]
         this.boards = [
-            { hand: deck.slice(0, 5), points: [], permanents: [] },
-            { hand: deck.slice(5, 11), points: [], permanents: [] },
+            { deck: decks[0].slice(5), hand: decks[0].slice(0, 5), points: [], permanents: [] },
+            { deck: decks[1].slice(6), hand: decks[1].slice(0, 6), points: [], permanents: [] },
         ]
-        this.deck = deck.slice(11)
         this.equalRankScuttle = opts.equalRankScuttle ?? true
     }
 
@@ -138,7 +136,7 @@ export class CuttleEngine {
     private applyTurnMove(player: PlayerIndex, move: Move): void {
         switch (move.kind) {
             case "draw": {
-                if (this.deck.length === 0) throw new Error("cannot draw: the deck is empty")
+                if (this.boards[player].deck.length === 0) throw new Error("cannot draw: your deck is empty")
                 if (this.boards[player].hand.length >= 8) throw new Error("cannot draw: hand is full (8 cards)")
                 this.drawCards(player, 1)
                 this.passes = 0
@@ -146,7 +144,7 @@ export class CuttleEngine {
                 return
             }
             case "pass": {
-                if (this.deck.length > 0) throw new Error("cannot pass while the deck has cards")
+                if (this.boards[player].deck.length > 0) throw new Error("cannot pass while your deck has cards")
                 this.passes++
                 if (this.passes >= 3) this.endGame(null)
                 else this.endTurn()
@@ -290,8 +288,9 @@ export class CuttleEngine {
         if (move.kind !== "play") throw new Error("must play one of the revealed cards")
         const card = pending.source.find(c => c.id === move.card)
         if (!card) throw new Error(`${move.card} is not one of the revealed cards`)
-        const deckIdx = this.deck.findIndex(c => sameCard(c, card))
-        if (deckIdx >= 0) this.deck.splice(deckIdx, 1)
+        const deck = this.boards[player].deck
+        const deckIdx = deck.findIndex(c => sameCard(c, card))
+        if (deckIdx >= 0) deck.splice(deckIdx, 1)
         this.pending = null
         this.executePlay(player, card, move.as, move.targets)
     }
@@ -325,7 +324,7 @@ export class CuttleEngine {
             scrapFromHand: (pl, card) => this.moveHandToScrap(pl, card),
             scrapSize: () => this.scrap.length,
             handSize: pl => this.boards[pl].hand.length,
-            revealTop: count => this.deck.slice(0, Math.min(count, this.deck.length)),
+            revealTop: count => this.boards[player].deck.slice(0, Math.min(count, this.boards[player].deck.length)),
             anyPlayable: cards => cards.some(c => this.isPlayable(player, c)),
             forcedPlay: cards => {
                 this.pending = { kind: "forcedPlay", player, source: cards }
@@ -418,9 +417,10 @@ export class CuttleEngine {
     }
 
     private drawCards(player: PlayerIndex, count: number): void {
-        for (let i = 0; i < count && this.deck.length > 0 && this.boards[player].hand.length < 8; i++) {
-            const card = this.deck.shift()!
-            this.boards[player].hand.push(card)
+        const board = this.boards[player]
+        for (let i = 0; i < count && board.deck.length > 0 && board.hand.length < 8; i++) {
+            const card = board.deck.shift()!
+            board.hand.push(card)
             this.drawnThisApply.push(card)
         }
     }
@@ -568,7 +568,8 @@ export class CuttleEngine {
             yourPermanents: this.boards[player].permanents.slice(),
             oppPermanents: this.boards[opp].permanents.slice(),
             scrap: this.scrap.slice(),
-            deckCount: this.deck.length,
+            yourDeckCount: this.boards[player].deck.length,
+            oppDeckCount: this.boards[opp].deck.length,
             pending: this.pendingView(player),
             frozenCard,
             gameOver: this.result.over,

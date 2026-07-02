@@ -1,7 +1,8 @@
 // The card model for this Cuttle variant. There are no suits: a card's identity is its *kind* (one of the
-// thirteen named cards below), and the deck holds several physical copies of each kind, so every card also
-// carries a unique instance {@link CardId}. A card's `value` is both its point worth and its scuttle power;
-// the face cards (Thief, Warden, Sovereign) have no value and are never point cards.
+// thirteen named cards below). Each player brings their own deck of several copies of each kind, so every
+// card carries a unique instance {@link CardId} tagged with its owning deck. A card's `value` is both its
+// point worth and its scuttle power; the face cards (Thief, Warden, Sovereign) have no value and are never
+// point cards.
 
 /** The thirteen card kinds. Each replaces a former rank; the deck contains {@link COPIES_PER_KIND} of each. */
 export type CardKind =
@@ -31,7 +32,7 @@ export type Card = {
     readonly value: number | null
 }
 
-/** How many copies of each kind are in a full deck (mirrors the four-of-each-rank of a 52-card deck). */
+/** How many copies of each kind are in one player's deck (mirrors the four-of-each-rank of a 52-card deck). */
 export const COPIES_PER_KIND = 4
 
 const KIND_DATA: Record<CardKind, { name: string; value: number | null }> = {
@@ -58,10 +59,14 @@ export function kindName(kind: CardKind): string {
     return KIND_DATA[kind].name
 }
 
-/** Builds a single card instance of `kind` with the given copy number, assigning its `id`. */
-export function makeCard(kind: CardKind, copy: number): Card {
+/**
+ * Builds a card instance of `kind` with the given copy number, assigning its `id`. Pass `owner` (a deck
+ * index) to tag the id so instances stay unique across the two players' decks, e.g. `"champion#0@p1"`.
+ */
+export function makeCard(kind: CardKind, copy: number, owner?: number): Card {
     const { name, value } = KIND_DATA[kind]
-    return { id: `${kind}#${copy}`, kind, name, value }
+    const id = owner === undefined ? `${kind}#${copy}` : `${kind}#${copy}@p${owner}`
+    return { id, kind, name, value }
 }
 
 /** A card can be played as a point card (or scuttle) exactly when it has a `value`. */
@@ -84,10 +89,13 @@ export function beats(attacker: Card, target: Card, equalRankScuttle: boolean): 
     return equalRankScuttle && attacker.value === target.value
 }
 
-/** Returns a fresh, ordered deck of {@link COPIES_PER_KIND} copies of every kind (index 0 is the top). */
-export function makeDeck(): Card[] {
+/**
+ * Returns a fresh, ordered deck of {@link COPIES_PER_KIND} copies of every kind (index 0 is the top). Pass
+ * `owner` (a deck index) to tag the instance ids, keeping them unique across the two players' decks.
+ */
+export function makeDeck(owner?: number): Card[] {
     const deck: Card[] = []
-    for (let copy = 0; copy < COPIES_PER_KIND; copy++) for (const kind of KINDS) deck.push(makeCard(kind, copy))
+    for (let copy = 0; copy < COPIES_PER_KIND; copy++) for (const kind of KINDS) deck.push(makeCard(kind, copy, owner))
     return deck
 }
 
