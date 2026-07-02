@@ -1,0 +1,30 @@
+{
+    "name": "@norswap/cuttle",
+    "version": "0.0.0",
+    "private": true,
+    "type": "module",
+    "imports": {
+        "#src/*": "./src/*"
+    },
+    "files": [
+        "dist"
+    ],
+    "scripts": {
+        "build": "make clean && bun build.ts",
+        "lint": "bunx biome check",
+        "lintfix": "bunx sort-package-json && bunx biome check --fix --unsafe",
+        "make": "make",
+        "test": "bun test --reporter=dots",
+        "typecheck": "tsc --noEmit"
+    },
+    "dependencies": {
+        "@norswap/gameboard": "workspace:",
+        "@norswap/utils": "workspace:",
+        "solid-js": "catalog:"
+    },
+    "devDependencies": {
+        "@types/bun": "catalog:",
+        "bun-plugin-solid": "workspace:",
+        "typescript": "catalog:"
+    }
+}
