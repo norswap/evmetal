@@ -1,27 +1,43 @@
-export type { Card, CardId, Rank, Suit } from "#src/game/card"
-export { beats, cardId, isPointCard, makeDeck, parseCardId, pointValue, SUITS, shuffle } from "#src/game/card"
+export type { Card, CardId, CardKind } from "#src/game/card"
+export {
+    beats,
+    COPIES_PER_KIND,
+    isPointCard,
+    KINDS,
+    kindName,
+    makeCard,
+    makeDeck,
+    pointValue,
+    shuffle,
+} from "#src/game/card"
+
+export { EFFECTS, effectOf } from "#src/game/cards"
+
+export type {
+    ChoiceRequest,
+    ChoiceSource,
+    EffectContext,
+    EffectDef,
+    EffectMode,
+    TargetSpec,
+    TargetZone,
+} from "#src/game/effects"
 
 export { CuttleEngine, type EngineOptions } from "#src/game/engine"
 
 export { CuttleGame, createLocalGames, type OpponentMoveListener } from "#src/game/game"
 
 export type {
-    CounterMove,
-    DeclineCounterMove,
+    ChooseMove,
+    DeclineMove,
     DrawMove,
-    JackMove,
     Move,
-    OneOffMove,
     PassMove,
-    PermanentMove,
+    PlayAs,
     PlayerIndex,
-    PointsMove,
+    PlayMove,
     PrivateResult,
-    ResolveFiveMove,
-    ResolveFourMove,
-    ResolveSevenMove,
-    ResolveThreeMove,
-    ScuttleMove,
+    RespondMove,
 } from "#src/game/moves"
 export { otherPlayer } from "#src/game/moves"
 export type { PendingView, Phase, PointStackView, Snapshot } from "#src/game/state"

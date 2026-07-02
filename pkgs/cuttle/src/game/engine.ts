@@ -1,38 +1,50 @@
-import { beats, type Card, cardId, isPointCard, makeDeck, pointValue, shuffle } from "#src/game/card"
-import type { Move, PlayerIndex, PrivateResult } from "#src/game/moves"
+import { beats, type Card, isPointCard, makeDeck, pointValue, shuffle } from "#src/game/card"
+import { effectOf } from "#src/game/cards"
+import type { ChoiceRequest, EffectContext, TargetSpec, TargetZone } from "#src/game/effects"
+import type { Move, PlayAs, PlayerIndex, PrivateResult } from "#src/game/moves"
 import { otherPlayer } from "#src/game/moves"
 import type { Phase, PointStackView, Snapshot } from "#src/game/state"
 
-// The authoritative rules engine for a single Cuttle match. It holds the complete hidden state (both
-// hands, deck order) and is the single source of truth: `apply` validates and mutates, `snapshot`
-// produces a redacted per-player view, and any private information a move produces (a drawn card, a
-// Seven's reveal) is returned only to the acting player. Illegal moves throw — nothing is silently ignored.
+// The authoritative rules engine for a single Cuttle match. It holds the complete hidden state (both hands,
+// deck order) and is the single source of truth: `apply` validates and mutates, `snapshot` produces a
+// redacted per-player view, and private information a move produces (a drawn card) is returned only to the
+// acting player. Illegal moves throw.
 //
-// The goal starts at 21 and drops with Kings (14 / 10 / 5 / 0 for 1 / 2 / 3 / 4 Kings). A player wins the
+// The engine knows no card-specific rules: it dispatches every special play through the effect registry via
+// the {@link EffectContext} facade below. Effects that need input after the counter window (Exhume, Gaslight,
+// Foresight) or a follow-up play (Prophecy) suspend the engine on a `pending` request; the matching move
+// resumes them. A stack of in-flight one-offs lets a Prophecy's forced play nest cleanly.
+//
+// The goal starts at 21 and drops with Sovereigns (14 / 10 / 5 / 0 for 1 / 2 / 3 / 4). A player wins the
 // instant their own action leaves them at or above their goal.
 
-/** A point card on the field together with the Jacks stacked on it. Lives on its original owner's side. */
-type PointStack = { card: Card; jacks: Card[] }
+/** A point card on the field together with the attachments (Thieves) stacked on it, on its owner's side. */
+type PointStack = { card: Card; attachments: Card[] }
 
-/** One player's tableau: their hand, their point stacks, and their permanent effect cards (8 / Q / K). */
+/** One player's tableau: their hand, their point stacks, and their permanent cards (Third Eye / Warden / Sovereign). */
 type Board = { hand: Card[]; points: PointStack[]; permanents: Card[] }
 
-/** The one-off effect currently on the stack during a counter window. */
-type Pending = {
-    oneOff: Card
-    counters: Card[]
-    player: PlayerIndex
-    responder: PlayerIndex
-    target: Card | null
-}
+/** What the engine is suspended on between moves. */
+type Pending =
+    | null
+    | {
+          kind: "reaction"
+          initiator: Card
+          player: PlayerIndex
+          targets: Card[]
+          counters: Card[]
+          responder: PlayerIndex
+      }
+    | { kind: "choice"; req: ChoiceRequest }
+    | { kind: "forcedPlay"; player: PlayerIndex; source: Card[] }
 
-const GOAL_BY_KINGS = [21, 14, 10, 5, 0]
+const GOAL_BY_SOVEREIGNS = [21, 14, 10, 5, 0]
 
-/** Options for {@link CuttleEngine}: supply a pre-ordered `deck` for determinism, or a `random` source. */
-export type EngineOptions = { deck?: Card[]; random?: () => number }
+/** Options for {@link CuttleEngine}: a pre-ordered `deck` (or `random`) plus the equal-value scuttle rule. */
+export type EngineOptions = { deck?: Card[]; random?: () => number; equalRankScuttle?: boolean }
 
 function sameCard(a: Card, b: Card): boolean {
-    return a.rank === b.rank && a.suit === b.suit
+    return a.id === b.id
 }
 
 export class CuttleEngine {
@@ -42,13 +54,16 @@ export class CuttleEngine {
     private turn: PlayerIndex = 0
     private toAct: PlayerIndex = 0
     private phase: Phase = "turn"
-    private pending: Pending | null = null
-    private seven: { player: PlayerIndex; cards: Card[] } | null = null
-    private threeCard: Card | null = null
+    private pending: Pending = null
+    /** In-flight one-off initiators, innermost last; each is scrapped when its effect fully settles. */
+    private effectStack: { card: Card; player: PlayerIndex }[] = []
     private frozen: { card: Card; player: PlayerIndex; turn: number } | null = null
     private passes = 0
     private turnCount = 0
     private result: { over: boolean; winner: PlayerIndex | null } = { over: false, winner: null }
+    private readonly equalRankScuttle: boolean
+    /** Cards drawn during the current `apply`, returned to the caller as private results. */
+    private drawnThisApply: Card[] = []
 
     /** Deals a fresh game: player 0 (moves first) gets 5 cards, player 1 (dealer) gets 6, rest form the deck. */
     constructor(opts: EngineOptions = {}) {
@@ -58,19 +73,20 @@ export class CuttleEngine {
             { hand: deck.slice(5, 11), points: [], permanents: [] },
         ]
         this.deck = deck.slice(11)
+        this.equalRankScuttle = opts.equalRankScuttle ?? true
     }
 
     // === Queries =====================================================================================
 
-    /** The current goal for `player`: 21, dropping to 14 / 10 / 5 / 0 as they control 1 / 2 / 3 / 4 Kings. */
+    /** The current goal for `player`: 21, dropping to 14 / 10 / 5 / 0 as they control 1 / 2 / 3 / 4 Sovereigns. */
     goalOf(player: PlayerIndex): number {
-        const kings = this.boards[player].permanents.filter(c => c.rank === 13).length
-        return GOAL_BY_KINGS[Math.min(kings, 4)]
+        const kings = this.boards[player].permanents.filter(c => c.kind === "sovereign").length
+        return GOAL_BY_SOVEREIGNS[Math.min(kings, 4)]
     }
 
-    /** The player who currently controls `stack` (owned by `owner`): flips to the opponent for each Jack. */
+    /** The player who currently controls `stack` (owned by `owner`): flips to the opponent for each attachment. */
     private controllerOf(owner: PlayerIndex, stack: PointStack): PlayerIndex {
-        return stack.jacks.length % 2 === 0 ? owner : otherPlayer(owner)
+        return stack.attachments.length % 2 === 0 ? owner : otherPlayer(owner)
     }
 
     /** The total points `player` currently controls, across their own and any stolen point stacks. */
@@ -82,473 +98,315 @@ export class CuttleEngine {
         return total
     }
 
-    /** Whether `player`'s cards other than `exclude` are shielded from the opponent's 2s, 9s and Jacks. */
-    private hasProtectingQueen(player: PlayerIndex, exclude: Card | null): boolean {
-        return this.boards[player].permanents.some(c => c.rank === 12 && (exclude === null || !sameCard(c, exclude)))
+    /** Whether `player`'s cards other than `exclude` are warded from the opponent's targeting. */
+    private hasProtectingWarden(player: PlayerIndex, exclude: Card | null): boolean {
+        return this.boards[player].permanents.some(
+            c => c.kind === "warden" && (exclude === null || !sameCard(c, exclude)),
+        )
     }
 
     // === Move application ============================================================================
 
     /**
-     * Validates and applies `move` on behalf of `player`, returning any private results for that player
-     * (the card they drew, the cards a Seven revealed). Throws if it is not `player`'s turn to act or the
-     * move is illegal in the current phase.
+     * Validates and applies `move` on behalf of `player`, returning any private results for that player (the
+     * cards they drew). Throws if it is not `player`'s turn to act or the move is illegal in the current phase.
      */
     apply(player: PlayerIndex, move: Move): PrivateResult[] {
         if (this.result.over) throw new Error("the game is over")
         if (player !== this.toAct) throw new Error(`not player ${player}'s turn to act`)
+        this.drawnThisApply = []
 
         switch (this.phase) {
             case "turn":
-                return this.applyTurnMove(player, move)
-            case "counter":
-                return this.applyCounterMove(player, move)
-            case "resolveThree":
-                return this.applyResolveThree(player, move)
-            case "resolveFour":
-                return this.applyResolveFour(player, move)
-            case "resolveFive":
-                return this.applyResolveFive(player, move)
-            case "resolveSeven":
-                return this.applySevenMove(player, move)
+                this.applyTurnMove(player, move)
+                break
+            case "reaction":
+                this.applyReaction(player, move)
+                break
+            case "choice":
+                this.applyChoose(player, move)
+                break
+            case "forcedPlay":
+                this.applyForcedPlay(player, move)
+                break
             default:
                 throw new Error(`no moves accepted in phase ${this.phase}`)
         }
+        return this.drawnThisApply.map(card => ({ type: "drew", card }))
     }
 
-    private applyTurnMove(player: PlayerIndex, move: Move): PrivateResult[] {
-        switch (move.type) {
+    private applyTurnMove(player: PlayerIndex, move: Move): void {
+        switch (move.kind) {
             case "draw": {
                 if (this.deck.length === 0) throw new Error("cannot draw: the deck is empty")
                 if (this.boards[player].hand.length >= 8) throw new Error("cannot draw: hand is full (8 cards)")
-                const card = this.deck.shift()!
-                this.boards[player].hand.push(card)
+                this.drawCards(player, 1)
                 this.passes = 0
                 this.endTurn()
-                return [{ type: "drew", card }]
+                return
             }
             case "pass": {
                 if (this.deck.length > 0) throw new Error("cannot pass while the deck has cards")
                 this.passes++
                 if (this.passes >= 3) this.endGame(null)
                 else this.endTurn()
-                return []
+                return
             }
-            case "points":
-                return this.playForPoints(player, this.takeFromHand(player, move.card))
-            case "scuttle":
-                return this.playScuttle(player, this.takeFromHand(player, move.card), move.target)
-            case "permanent":
-                return this.playPermanent(player, this.takeFromHand(player, move.card))
-            case "jack":
-                return this.playJack(player, this.takeFromHand(player, move.card), move.target)
-            case "oneOff":
-                return this.playOneOff(player, this.takeFromHand(player, move.card), move.target)
+            case "play":
+                this.executePlay(player, this.takeFromHand(player, move.card), move.as, move.targets)
+                return
             default:
-                throw new Error(`illegal move '${move.type}' during your turn`)
+                throw new Error(`illegal move '${move.kind}' during your turn`)
         }
     }
 
-    // --- Main-turn plays (also reused by the Seven resolution) ---------------------------------------
-
-    private playForPoints(player: PlayerIndex, card: Card): PrivateResult[] {
-        if (!isPointCard(card)) throw new Error(`${cardId(card)} is not a point card`)
+    /** Commits `card` as points, a scuttle, or its special effect. `card` has already left its source zone. */
+    private executePlay(player: PlayerIndex, card: Card, as: PlayAs, targetIds: string[] | undefined): void {
         this.passes = 0
-        this.boards[player].points.push({ card, jacks: [] })
-        this.finishPlay(player)
-        return []
-    }
-
-    private playScuttle(player: PlayerIndex, card: Card, targetId: string): PrivateResult[] {
-        if (!isPointCard(card)) throw new Error(`${cardId(card)} cannot scuttle: not a point card`)
         const opp = otherPlayer(player)
-        const found = this.findControlledStack(opp, targetId)
-        if (!found) throw new Error(`scuttle target ${targetId} is not a point card the opponent controls`)
-        if (!beats(card, found.stack.card)) throw new Error(`${cardId(card)} does not beat ${cardId(found.stack.card)}`)
-        this.scrapStack(found.owner, found.stack)
-        this.scrap.push(card)
-        this.passes = 0
-        this.endTurn()
-        return []
+        switch (as) {
+            case "points": {
+                if (!isPointCard(card)) throw new Error(`${card.name} is not a point card`)
+                this.boards[player].points.push({ card, attachments: [] })
+                this.winCheckThen(player)
+                return
+            }
+            case "scuttle": {
+                if (!isPointCard(card)) throw new Error(`${card.name} cannot scuttle: not a point card`)
+                const targetId = targetIds?.[0]
+                if (!targetId) throw new Error("a scuttle must name a target point card")
+                const found = this.findControlledStack(opp, targetId)
+                if (!found) throw new Error(`scuttle target ${targetId} is not a point card the opponent controls`)
+                if (!beats(card, found.stack.card, this.equalRankScuttle))
+                    throw new Error(`${card.name} does not beat ${found.stack.card.name}`)
+                this.scrapStack(found.owner, found.stack)
+                this.scrap.push(card)
+                this.settle()
+                return
+            }
+            case "effect": {
+                const def = effectOf(card)
+                if (!def) throw new Error(`${card.name} has no special play`)
+                const targets = this.resolveTargets(player, def.target, targetIds)
+                if (def.mode === "permanent") {
+                    this.boards[player].permanents.push(card)
+                    this.winCheckThen(player)
+                } else if (def.mode === "attachment") {
+                    const found = this.findControlledStack(opp, targets[0].id)
+                    if (!found) throw new Error("attachment target is not a point card the opponent controls")
+                    found.stack.attachments.push(card)
+                    this.winCheckThen(player)
+                } else {
+                    this.beginOneOff(player, card, targets)
+                }
+                return
+            }
+            default:
+                throw new Error(`unknown play kind '${as}'`)
+        }
     }
 
-    private playPermanent(player: PlayerIndex, card: Card): PrivateResult[] {
-        if (card.rank !== 8 && card.rank !== 12 && card.rank !== 13)
-            throw new Error(`${cardId(card)} is not a permanent (only 8, Q, K may be played this way)`)
-        this.passes = 0
-        this.boards[player].permanents.push(card)
-        this.finishPlay(player)
-        return []
-    }
+    // --- One-offs, counter window & continuations ----------------------------------------------------
 
-    private playJack(player: PlayerIndex, card: Card, targetId: string): PrivateResult[] {
-        if (card.rank !== 11) throw new Error(`${cardId(card)} is not a Jack`)
-        const opp = otherPlayer(player)
-        const found = this.findControlledStack(opp, targetId)
-        if (!found) throw new Error(`Jack target ${targetId} is not a point card the opponent controls`)
-        if (this.hasProtectingQueen(opp, found.stack.card))
-            throw new Error("target is protected by the opponent's Queen")
-        found.stack.jacks.push(card)
-        this.passes = 0
-        this.finishPlay(player)
-        return []
-    }
-
-    /**
-     * Plays a one-off. Non-counterable resolution happens immediately when the opponent holds no 2;
-     * otherwise a counter window opens (phase `"counter"`).
-     */
-    private playOneOff(player: PlayerIndex, card: Card, targetId: string | undefined): PrivateResult[] {
-        const target = this.validateOneOff(player, card, targetId)
-        this.passes = 0
+    /** Starts a one-off: opens a counter window if the opponent can counter, otherwise resolves it. */
+    private beginOneOff(player: PlayerIndex, card: Card, targets: Card[]): void {
         const responder = otherPlayer(player)
-        this.pending = { oneOff: card, counters: [], player, responder, target }
-        if (this.opponentCanCounter(responder)) {
-            this.phase = "counter"
+        if (this.canCounter(responder)) {
+            this.pending = { kind: "reaction", initiator: card, player, targets, counters: [], responder }
+            this.phase = "reaction"
             this.toAct = responder
-            return []
-        }
-        return this.resolvePending()
-    }
-
-    /** Checks a one-off is a legal effect and, where required, that its target exists and is reachable. */
-    private validateOneOff(player: PlayerIndex, card: Card, targetId: string | undefined): Card | null {
-        const opp = otherPlayer(player)
-        switch (card.rank) {
-            case 1:
-            case 3: // the 3's scrap pick is chosen later, after the counter window (see applyResolveThree)
-            case 4:
-            case 5:
-            case 6:
-            case 7:
-                return null
-            case 2: {
-                if (!targetId) throw new Error("a 2 played as a one-off must target a permanent or Jack")
-                const target = this.findPermanentOrJack(opp, targetId)
-                if (!target) throw new Error(`${targetId} is not an opponent permanent or Jack`)
-                if (this.hasProtectingQueen(opp, target)) throw new Error("target is protected by the opponent's Queen")
-                return target
-            }
-            case 9: {
-                if (!targetId) throw new Error("a 9 must target an opponent card on the field")
-                const target = this.findFieldCard(opp, targetId)
-                if (!target) throw new Error(`${targetId} is not an opponent card on the field`)
-                if (this.hasProtectingQueen(opp, target)) throw new Error("target is protected by the opponent's Queen")
-                return target
-            }
-            default:
-                throw new Error(`${cardId(card)} has no one-off effect`)
+        } else {
+            this.resolveOneOff(player, card, targets)
         }
     }
 
-    // --- Counter window ------------------------------------------------------------------------------
-
-    private applyCounterMove(player: PlayerIndex, move: Move): PrivateResult[] {
+    private applyReaction(player: PlayerIndex, move: Move): void {
         const pending = this.pending
-        if (!pending) throw new Error("no pending one-off to counter")
-        if (move.type === "declineCounter") return this.resolvePending()
-        if (move.type === "counter") {
+        if (!pending || pending.kind !== "reaction") throw new Error("no pending one-off to counter")
+        if (move.kind === "decline") {
+            this.resolveReaction(pending)
+            return
+        }
+        if (move.kind === "respond") {
             const card = this.takeFromHand(player, move.card)
-            if (card.rank !== 2) throw new Error(`${cardId(card)} is not a 2 and cannot counter`)
+            if (!effectOf(card)?.canCounter) throw new Error(`${card.name} cannot counter a one-off`)
             pending.counters.push(card)
             pending.responder = otherPlayer(player)
-            if (this.opponentCanCounter(pending.responder)) {
-                this.toAct = pending.responder
-                return []
-            }
-            return this.resolvePending()
+            if (this.canCounter(pending.responder)) this.toAct = pending.responder
+            else this.resolveReaction(pending)
+            return
         }
-        throw new Error(`illegal move '${move.type}' during the counter window`)
+        throw new Error(`illegal move '${move.kind}' during the counter window`)
     }
 
-    /** Whether `responder` holds a 2 (the only way to add to the counter chain). */
-    private opponentCanCounter(responder: PlayerIndex): boolean {
-        return this.boards[responder].hand.some(c => c.rank === 2)
+    /** Whether `responder` holds a card able to counter a one-off (a Dispel). */
+    private canCounter(responder: PlayerIndex): boolean {
+        return this.boards[responder].hand.some(c => effectOf(c)?.canCounter)
     }
 
     /**
-     * Resolves the pending counter chain: an even number of 2s leaves the one-off in force (its effect
-     * fires), an odd number negates it. Every card in the chain is scrapped either way.
+     * Resolves a counter chain: an even number of counters leaves the one-off in force, an odd number negates
+     * it. Every counter is scrapped; the initiator is scrapped here if negated, otherwise once its effect ends.
      */
-    private resolvePending(): PrivateResult[] {
-        const pending = this.pending
-        if (!pending) throw new Error("no pending one-off")
+    private resolveReaction(pending: Extract<Pending, { kind: "reaction" }>): void {
         this.pending = null
-        const negated = pending.counters.length % 2 === 1
         this.scrap.push(...pending.counters)
-        if (negated) {
-            this.scrap.push(pending.oneOff)
-            this.endTurn()
-            return []
-        }
-        // A resolving 3 is scrapped only after its scrap pick, so the pick can never select the 3 itself.
-        if (pending.oneOff.rank !== 3) this.scrap.push(pending.oneOff)
-        return this.applyOneOffEffect(pending.player, pending.oneOff, pending.target)
-    }
-
-    /** Fires an uncountered one-off's effect. May open a follow-up phase (3, 4, 5, 7) instead of ending the turn. */
-    private applyOneOffEffect(player: PlayerIndex, card: Card, target: Card | null): PrivateResult[] {
-        const opp = otherPlayer(player)
-        switch (card.rank) {
-            case 1: {
-                for (const owner of [0, 1] as PlayerIndex[]) {
-                    for (const stack of this.boards[owner].points) this.scrap.push(stack.card, ...stack.jacks)
-                    this.boards[owner].points = []
-                }
-                this.endTurn()
-                return []
-            }
-            case 2: {
-                if (target) this.removePermanentOrJack(opp, target)
-                this.endTurn()
-                return []
-            }
-            case 3: {
-                if (this.scrap.length === 0) {
-                    this.scrap.push(card)
-                    this.endTurn()
-                    return []
-                }
-                this.threeCard = card
-                this.phase = "resolveThree"
-                this.toAct = player
-                return []
-            }
-            case 4: {
-                if (this.boards[opp].hand.length === 0) this.endTurn()
-                else {
-                    this.phase = "resolveFour"
-                    this.toAct = opp
-                }
-                return []
-            }
-            case 5: {
-                this.phase = "resolveFive"
-                this.toAct = player
-                return []
-            }
-            case 6: {
-                for (const owner of [0, 1] as PlayerIndex[]) {
-                    this.boards[owner].permanents = []
-                    for (const stack of this.boards[owner].points) {
-                        this.scrap.push(...stack.jacks)
-                        stack.jacks = []
-                    }
-                }
-                this.endTurn()
-                return []
-            }
-            case 7: {
-                const revealed = this.deck.slice(0, Math.min(2, this.deck.length))
-                if (revealed.length === 0 || !this.hasAnySevenPlay(player, revealed)) {
-                    this.endTurn()
-                    return []
-                }
-                this.seven = { player, cards: revealed }
-                this.phase = "resolveSeven"
-                this.toAct = player
-                return [{ type: "sevenReveal", cards: revealed.slice() }]
-            }
-            case 9: {
-                if (target) this.bounceFieldCard(opp, target)
-                this.endTurn()
-                return []
-            }
-            default:
-                throw new Error(`${cardId(card)} has no one-off effect`)
+        if (pending.counters.length % 2 === 1) {
+            this.scrap.push(pending.initiator)
+            this.settle()
+        } else {
+            this.resolveOneOff(pending.player, pending.initiator, pending.targets)
         }
     }
 
-    // --- Three / Four / Five / Seven follow-ups ------------------------------------------------------
-
-    private applyResolveThree(player: PlayerIndex, move: Move): PrivateResult[] {
-        if (move.type !== "resolveThree") throw new Error("must resolve the Three by taking a scrap card")
-        const idx = this.scrap.findIndex(c => cardId(c) === move.card)
-        if (idx < 0) throw new Error(`${move.card} is not in the scrap pile`)
-        this.boards[player].hand.push(this.scrap.splice(idx, 1)[0])
-        if (this.threeCard) this.scrap.push(this.threeCard)
-        this.threeCard = null
-        this.endTurn()
-        return []
+    /** Runs an uncountered one-off's effect via the facade, then settles (which scraps it and ends the turn). */
+    private resolveOneOff(player: PlayerIndex, card: Card, targets: Card[]): void {
+        this.effectStack.push({ card, player })
+        effectOf(card)?.resolve?.(this.context(player, targets))
+        this.settle()
     }
 
-    private applyResolveFour(player: PlayerIndex, move: Move): PrivateResult[] {
-        if (move.type !== "resolveFour") throw new Error("must resolve the Four by discarding")
-        const hand = this.boards[player].hand
-        const expected = Math.min(2, hand.length)
-        if (move.cards.length !== expected) throw new Error(`must discard exactly ${expected} card(s)`)
-        for (const id of move.cards) this.scrap.push(this.takeFromHand(player, id))
-        this.endTurn()
-        return []
-    }
-
-    private applyResolveFive(player: PlayerIndex, move: Move): PrivateResult[] {
-        if (move.type !== "resolveFive") throw new Error("must resolve the Five")
-        const hand = this.boards[player].hand
-        if (hand.length > 0) {
-            if (!move.discard) throw new Error("must discard one card for the Five")
-            this.scrap.push(this.takeFromHand(player, move.discard))
-        } else if (move.discard) {
-            throw new Error("cannot discard for the Five with an empty hand")
-        }
-        const drawn: Card[] = []
-        for (let i = 0; i < 3 && this.deck.length > 0 && this.boards[player].hand.length < 8; i++) {
-            const card = this.deck.shift()!
-            this.boards[player].hand.push(card)
-            drawn.push(card)
-        }
-        this.endTurn()
-        return drawn.map(card => ({ type: "drew", card }))
-    }
-
-    private applySevenMove(player: PlayerIndex, move: Move): PrivateResult[] {
-        if (move.type !== "resolveSeven") throw new Error("must resolve the Seven by playing a revealed card")
-        const seven = this.seven
-        if (!seven) throw new Error("no Seven to resolve")
-        const play = move.play
-        const chosenId = "card" in play ? play.card : undefined
-        const idx = seven.cards.findIndex(c => cardId(c) === chosenId)
-        if (idx < 0) throw new Error(`${chosenId} is not one of the revealed cards`)
-        const chosen = seven.cards[idx]
-        const other = seven.cards.find((_, i) => i !== idx)
-        // Consume the reveal and return the unchosen card to the top of the deck before resolving the play,
-        // so the played card's own effects see the correct deck.
-        this.seven = null
-        this.deck = this.deck.slice(2)
-        if (other) this.deck.unshift(other)
-
-        switch (play.type) {
-            case "points":
-                return this.playForPoints(player, chosen)
-            case "scuttle":
-                return this.playScuttle(player, chosen, play.target)
-            case "permanent":
-                return this.playPermanent(player, chosen)
-            case "jack":
-                return this.playJack(player, chosen, play.target)
-            case "oneOff": {
-                const target = this.validateOneOff(player, chosen, play.target)
-                this.pending = { oneOff: chosen, counters: [], player, responder: otherPlayer(player), target }
-                if (this.opponentCanCounter(otherPlayer(player))) {
-                    this.phase = "counter"
-                    this.toAct = otherPlayer(player)
-                    return []
-                }
-                return this.resolvePending()
-            }
-            default:
-                throw new Error("invalid Seven play")
-        }
-    }
-
-    /** Whether at least one of the `revealed` cards can be legally played by `player` right now. */
-    private hasAnySevenPlay(player: PlayerIndex, revealed: Card[]): boolean {
-        const opp = otherPlayer(player)
-        const controllableTarget = this.boards[opp].points.some(
-            s => this.controllerOf(opp, s) === opp && !this.hasProtectingQueen(opp, s.card),
-        )
-        return revealed.some(c => {
-            if (isPointCard(c)) return true // points, and usually scuttle
-            if (c.rank === 8 || c.rank === 12 || c.rank === 13) return true // permanent
-            if (c.rank === 11) return controllableTarget // Jack needs a target
-            return true // 2/3/4/5/6/7/9 one-offs are always playable (3 may whiff, still legal)
+    private applyChoose(_player: PlayerIndex, move: Move): void {
+        const pending = this.pending
+        if (!pending || pending.kind !== "choice") throw new Error("no pending choice")
+        if (move.kind !== "choose") throw new Error("a choice is pending; submit a 'choose' move")
+        const { req } = pending
+        if (move.selection.length < req.count.min || move.selection.length > req.count.max)
+            throw new Error(`must choose between ${req.count.min} and ${req.count.max} card(s)`)
+        const zone = req.source.kind === "scrap" ? this.scrap : this.boards[req.source.owner].hand
+        const selection = move.selection.map(id => {
+            const card = zone.find(c => c.id === id)
+            if (!card) throw new Error(`${id} is not available to choose`)
+            return card
         })
+        this.pending = null
+        req.onChosen(selection)
+        this.settle()
+    }
+
+    private applyForcedPlay(player: PlayerIndex, move: Move): void {
+        const pending = this.pending
+        if (!pending || pending.kind !== "forcedPlay") throw new Error("no forced play pending")
+        if (move.kind !== "play") throw new Error("must play one of the revealed cards")
+        const card = pending.source.find(c => c.id === move.card)
+        if (!card) throw new Error(`${move.card} is not one of the revealed cards`)
+        const deckIdx = this.deck.findIndex(c => sameCard(c, card))
+        if (deckIdx >= 0) this.deck.splice(deckIdx, 1)
+        this.pending = null
+        this.executePlay(player, card, move.as, move.targets)
+    }
+
+    /** Advances the game after any action: waits if suspended, unwinds finished effects, else ends the turn. */
+    private settle(): void {
+        if (this.result.over) return
+        if (this.pending) return
+        if (this.effectStack.length > 0) {
+            this.scrap.push(this.effectStack.pop()!.card)
+            this.settle()
+            return
+        }
+        this.endTurn()
+    }
+
+    // === Effect facade (EffectContext) ===============================================================
+
+    private context(player: PlayerIndex, targets: Card[]): EffectContext {
+        const opponent = otherPlayer(player)
+        return {
+            player,
+            opponent,
+            targets,
+            scrapAllPointCards: () => this.scrapAllPointCards(),
+            scrapAllPermanents: () => this.scrapAllPermanents(),
+            scrapPermanent: card => this.scrapPermanentOrAttachment(card),
+            bounce: card => this.bounceFieldCard(card),
+            draw: (pl, count) => this.drawCards(pl, count),
+            takeFromScrap: (pl, card) => this.moveScrapToHand(pl, card),
+            scrapFromHand: (pl, card) => this.moveHandToScrap(pl, card),
+            scrapSize: () => this.scrap.length,
+            handSize: pl => this.boards[pl].hand.length,
+            revealTop: count => this.deck.slice(0, Math.min(count, this.deck.length)),
+            anyPlayable: cards => cards.some(c => this.isPlayable(player, c)),
+            forcedPlay: cards => {
+                this.pending = { kind: "forcedPlay", player, source: cards }
+                this.phase = "forcedPlay"
+                this.toAct = player
+            },
+            requestChoice: req => {
+                this.pending = { kind: "choice", req }
+                this.phase = "choice"
+                this.toAct = req.chooser
+            },
+        }
+    }
+
+    private isPlayable(player: PlayerIndex, card: Card): boolean {
+        if (isPointCard(card)) return true
+        const def = effectOf(card)
+        if (!def) return false
+        if (def.mode !== "attachment") return true
+        return this.targetCandidates(player, "points").some(c => !this.hasProtectingWarden(otherPlayer(player), c))
     }
 
     // === Effect helpers ==============================================================================
 
-    /** Removes and returns the hand card with the given id, enforcing the freeze from a 9. */
-    private takeFromHand(player: PlayerIndex, id: string): Card {
-        const hand = this.boards[player].hand
-        const idx = hand.findIndex(c => cardId(c) === id)
-        if (idx < 0) throw new Error(`${id} is not in your hand`)
-        const card = hand[idx]
-        if (
-            this.frozen &&
-            this.frozen.player === player &&
-            this.turnCount === this.frozen.turn &&
-            sameCard(card, this.frozen.card)
-        )
-            throw new Error(`${id} was bounced by a 9 and cannot be played this turn`)
-        hand.splice(idx, 1)
-        return card
-    }
-
-    /** Locates a point stack the given player currently controls, by the base card's id. */
-    private findControlledStack(controller: PlayerIndex, id: string): { owner: PlayerIndex; stack: PointStack } | null {
-        for (const owner of [0, 1] as PlayerIndex[])
-            for (const stack of this.boards[owner].points)
-                if (cardId(stack.card) === id && this.controllerOf(owner, stack) === controller) return { owner, stack }
-        return null
-    }
-
-    private findPermanentOrJack(owner: PlayerIndex, id: string): Card | null {
-        const royal = this.boards[owner].permanents.find(c => cardId(c) === id)
-        if (royal) return royal
-        for (const o of [0, 1] as PlayerIndex[])
-            for (const stack of this.boards[o].points)
-                for (const jack of stack.jacks)
-                    if (cardId(jack) === id && this.controllerOf(o, stack) === owner) return jack
-        return null
-    }
-
-    /** A 9 or 2 may target any card the opponent owns/controls on the field: a point card, permanent or Jack. */
-    private findFieldCard(owner: PlayerIndex, id: string): Card | null {
-        const royalOrJack = this.findPermanentOrJack(owner, id)
-        if (royalOrJack) return royalOrJack
-        const stack = this.findControlledStack(owner, id)
-        return stack ? stack.stack.card : null
-    }
-
-    private scrapStack(owner: PlayerIndex, stack: PointStack): void {
-        this.scrap.push(stack.card, ...stack.jacks)
-        this.boards[owner].points = this.boards[owner].points.filter(s => s !== stack)
-    }
-
-    private removePermanentOrJack(owner: PlayerIndex, target: Card): void {
-        const permanents = this.boards[owner].permanents
-        const ri = permanents.findIndex(c => sameCard(c, target))
-        if (ri >= 0) {
-            this.scrap.push(permanents.splice(ri, 1)[0])
-            return
+    private scrapAllPointCards(): void {
+        for (const owner of [0, 1] as PlayerIndex[]) {
+            for (const stack of this.boards[owner].points) this.scrap.push(stack.card, ...stack.attachments)
+            this.boards[owner].points = []
         }
-        for (const o of [0, 1] as PlayerIndex[])
-            for (const stack of this.boards[o].points) {
-                const ji = stack.jacks.findIndex(c => sameCard(c, target))
-                if (ji >= 0) {
-                    this.scrap.push(stack.jacks.splice(ji, 1)[0])
+    }
+
+    private scrapAllPermanents(): void {
+        for (const owner of [0, 1] as PlayerIndex[]) {
+            this.scrap.push(...this.boards[owner].permanents)
+            this.boards[owner].permanents = []
+            for (const stack of this.boards[owner].points) {
+                this.scrap.push(...stack.attachments)
+                stack.attachments = []
+            }
+        }
+    }
+
+    private scrapPermanentOrAttachment(target: Card): void {
+        for (const owner of [0, 1] as PlayerIndex[]) {
+            const pi = this.boards[owner].permanents.findIndex(c => sameCard(c, target))
+            if (pi >= 0) {
+                this.scrap.push(this.boards[owner].permanents.splice(pi, 1)[0])
+                return
+            }
+            for (const stack of this.boards[owner].points) {
+                const ai = stack.attachments.findIndex(c => sameCard(c, target))
+                if (ai >= 0) {
+                    this.scrap.push(stack.attachments.splice(ai, 1)[0])
                     return
                 }
             }
+        }
     }
 
     /** Returns a bounced field card to its owner's hand and freezes it for that owner's next turn. */
-    private bounceFieldCard(owner: PlayerIndex, target: Card): void {
-        // A permanent or a Jack: it returns to its holder's hand.
-        const permanents = this.boards[owner].permanents
-        const ri = permanents.findIndex(c => sameCard(c, target))
-        if (ri >= 0) {
-            this.returnToHand(owner, permanents.splice(ri, 1)[0])
-            return
-        }
-        for (const o of [0, 1] as PlayerIndex[])
-            for (const stack of this.boards[o].points) {
-                const ji = stack.jacks.findIndex(c => sameCard(c, target))
-                if (ji >= 0) {
-                    // The Jack returns to whoever it currently hands control to (its holder), computed
-                    // before removing it so the parity still reflects that Jack being in place.
-                    const holder = this.controllerOf(o, stack)
-                    this.returnToHand(holder, stack.jacks.splice(ji, 1)[0])
+    private bounceFieldCard(target: Card): void {
+        for (const owner of [0, 1] as PlayerIndex[]) {
+            const pi = this.boards[owner].permanents.findIndex(c => sameCard(c, target))
+            if (pi >= 0) {
+                this.returnToHand(owner, this.boards[owner].permanents.splice(pi, 1)[0])
+                return
+            }
+            for (const stack of this.boards[owner].points) {
+                const ai = stack.attachments.findIndex(c => sameCard(c, target))
+                if (ai >= 0) {
+                    // The attachment returns to its holder — the controller it grants, before it is removed.
+                    const holder = this.controllerOf(owner, stack)
+                    this.returnToHand(holder, stack.attachments.splice(ai, 1)[0])
                     return
                 }
             }
-        // Otherwise it is a base point card: it returns to its owner, and any Jacks on it are scrapped.
-        for (const o of [0, 1] as PlayerIndex[]) {
-            const stack = this.boards[o].points.find(s => sameCard(s.card, target))
+            const stack = this.boards[owner].points.find(s => sameCard(s.card, target))
             if (stack) {
-                this.scrap.push(...stack.jacks)
-                this.boards[o].points = this.boards[o].points.filter(s => s !== stack)
-                this.returnToHand(o, stack.card)
+                this.scrap.push(...stack.attachments)
+                this.boards[owner].points = this.boards[owner].points.filter(s => s !== stack)
+                this.returnToHand(owner, stack.card)
                 return
             }
         }
@@ -559,18 +417,105 @@ export class CuttleEngine {
         this.frozen = { card, player: owner, turn: this.turnCount + (this.turn === owner ? 2 : 1) }
     }
 
+    private drawCards(player: PlayerIndex, count: number): void {
+        for (let i = 0; i < count && this.deck.length > 0 && this.boards[player].hand.length < 8; i++) {
+            const card = this.deck.shift()!
+            this.boards[player].hand.push(card)
+            this.drawnThisApply.push(card)
+        }
+    }
+
+    private moveScrapToHand(player: PlayerIndex, card: Card): void {
+        const idx = this.scrap.findIndex(c => sameCard(c, card))
+        if (idx >= 0) this.boards[player].hand.push(this.scrap.splice(idx, 1)[0])
+    }
+
+    private moveHandToScrap(player: PlayerIndex, card: Card): void {
+        const idx = this.boards[player].hand.findIndex(c => sameCard(c, card))
+        if (idx >= 0) this.scrap.push(this.boards[player].hand.splice(idx, 1)[0])
+    }
+
+    // === Targeting ===================================================================================
+
+    private resolveTargets(player: PlayerIndex, spec: TargetSpec, ids: string[] | undefined): Card[] {
+        if (spec.kind === "none") {
+            if (ids && ids.length > 0) throw new Error("this play takes no targets")
+            return []
+        }
+        const list = ids ?? []
+        if (list.length < spec.count.min || list.length > spec.count.max)
+            throw new Error(`expected ${spec.count.min}-${spec.count.max} target(s)`)
+        const candidates = this.targetCandidates(player, spec.zone)
+        return list.map(id => {
+            const card = candidates.find(c => c.id === id)
+            if (!card) throw new Error(`${id} is not a valid target`)
+            if (spec.warded && this.hasProtectingWarden(otherPlayer(player), card))
+                throw new Error("target is protected by a Warden")
+            return card
+        })
+    }
+
+    /** The opponent's cards `player` may target in the given zone. */
+    private targetCandidates(player: PlayerIndex, zone: TargetZone): Card[] {
+        const opp = otherPlayer(player)
+        const points: Card[] = []
+        for (const owner of [0, 1] as PlayerIndex[])
+            for (const stack of this.boards[owner].points)
+                if (this.controllerOf(owner, stack) === opp) points.push(stack.card)
+        if (zone === "points") return points
+
+        const permanents: Card[] = [...this.boards[opp].permanents]
+        for (const owner of [0, 1] as PlayerIndex[])
+            for (const stack of this.boards[owner].points)
+                stack.attachments.forEach((att, k) => {
+                    // An attachment's holder is the side it grants control to at its depth.
+                    if ((k % 2 === 0 ? otherPlayer(owner) : owner) === opp) permanents.push(att)
+                })
+        if (zone === "permanents") return permanents
+        return [...points, ...permanents]
+    }
+
+    private findControlledStack(controller: PlayerIndex, id: string): { owner: PlayerIndex; stack: PointStack } | null {
+        for (const owner of [0, 1] as PlayerIndex[])
+            for (const stack of this.boards[owner].points)
+                if (stack.card.id === id && this.controllerOf(owner, stack) === controller) return { owner, stack }
+        return null
+    }
+
+    private scrapStack(owner: PlayerIndex, stack: PointStack): void {
+        this.scrap.push(stack.card, ...stack.attachments)
+        this.boards[owner].points = this.boards[owner].points.filter(s => s !== stack)
+    }
+
+    /** Removes and returns the hand card with the given id, enforcing the freeze from an Exile. */
+    private takeFromHand(player: PlayerIndex, id: string): Card {
+        const hand = this.boards[player].hand
+        const idx = hand.findIndex(c => c.id === id)
+        if (idx < 0) throw new Error(`${id} is not in your hand`)
+        const card = hand[idx]
+        if (
+            this.frozen &&
+            this.frozen.player === player &&
+            this.turnCount === this.frozen.turn &&
+            sameCard(card, this.frozen.card)
+        )
+            throw new Error(`${card.name} was bounced by an Exile and cannot be played this turn`)
+        hand.splice(idx, 1)
+        return card
+    }
+
     // === Turn / game lifecycle =======================================================================
 
-    /** Ends a play that could win the game: checks the mover's goal, then advances the turn. */
-    private finishPlay(player: PlayerIndex): void {
+    /** Ends a play that could win the game: checks the mover's goal, then settles the turn. */
+    private winCheckThen(player: PlayerIndex): void {
         if (this.pointsOf(player) >= this.goalOf(player)) this.endGame(player)
-        else this.endTurn()
+        else this.settle()
     }
 
     private endTurn(): void {
         if (this.result.over) return
         this.pending = null
-        this.seven = null
+        this.effectStack = []
         this.turn = otherPlayer(this.turn)
         this.toAct = this.turn
         this.phase = "turn"
@@ -593,11 +538,16 @@ export class CuttleEngine {
         for (const owner of [0, 1] as PlayerIndex[])
             for (const stack of this.boards[owner].points) {
                 const controller = this.controllerOf(owner, stack)
-                const view: PointStackView = { card: stack.card, jacks: stack.jacks.slice(), owner, controller }
+                const view: PointStackView = {
+                    card: stack.card,
+                    attachments: stack.attachments.slice(),
+                    owner,
+                    controller,
+                }
                 ;(controller === player ? yourPoints : oppPoints).push(view)
             }
 
-        const hasGlasses = this.boards[player].permanents.some(c => c.rank === 8)
+        const hasThirdEye = this.boards[player].permanents.some(c => c.kind === "thirdEye")
         const frozenCard =
             this.frozen && this.frozen.player === player && this.frozen.turn >= this.turnCount ? this.frozen.card : null
 
@@ -611,7 +561,7 @@ export class CuttleEngine {
             pointsYou: this.pointsOf(player),
             pointsOpp: this.pointsOf(opp),
             yourHand: this.boards[player].hand.slice(),
-            oppHand: hasGlasses ? this.boards[opp].hand.slice() : null,
+            oppHand: hasThirdEye ? this.boards[opp].hand.slice() : null,
             oppHandCount: this.boards[opp].hand.length,
             yourPoints,
             oppPoints,
@@ -619,18 +569,33 @@ export class CuttleEngine {
             oppPermanents: this.boards[opp].permanents.slice(),
             scrap: this.scrap.slice(),
             deckCount: this.deck.length,
-            pending: this.pending
-                ? {
-                      oneOff: this.pending.oneOff,
-                      counters: this.pending.counters.slice(),
-                      player: this.pending.player,
-                      target: this.pending.target,
-                  }
-                : null,
-            sevenReveal: this.seven && this.seven.player === player ? this.seven.cards.slice() : null,
+            pending: this.pendingView(player),
             frozenCard,
             gameOver: this.result.over,
             winner: this.result.winner,
         }
+    }
+
+    private pendingView(player: PlayerIndex): Snapshot["pending"] {
+        const p = this.pending
+        if (!p) return null
+        if (p.kind === "reaction")
+            return {
+                kind: "reaction",
+                oneOff: p.initiator,
+                counters: p.counters.slice(),
+                player: p.player,
+                targets: p.targets.slice(),
+            }
+        if (p.kind === "forcedPlay")
+            return { kind: "forcedPlay", player: p.player, cards: p.player === player ? p.source.slice() : null }
+        const { req } = p
+        const visible =
+            req.source.kind === "scrap"
+                ? this.scrap.slice()
+                : req.source.owner === player
+                  ? this.boards[player].hand.slice()
+                  : null
+        return { kind: "choice", chooser: req.chooser, source: req.source.kind, count: req.count, options: visible }
     }
 }

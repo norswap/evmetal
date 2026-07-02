@@ -2,40 +2,54 @@ import { Observable } from "@norswap/utils"
 import type { Card } from "#src/game/card"
 import type { PlayerIndex } from "#src/game/moves"
 
-// The player-facing, reactive projection of a game. `CuttleGame` owns a {@link CuttleState} and refreshes
-// it from a redacted {@link Snapshot} every time the local or the opponent's move changes the game. Each
-// field is an {@link Observable} so a UI (or a test) can subscribe to exactly what it cares about. Values
-// are always relative to "you", the local player.
+// The player-facing, reactive projection of a game. `CuttleGame` owns a {@link CuttleState} and refreshes it
+// from a redacted {@link Snapshot} whenever a move (its own or the opponent's) changes the game. Each field
+// is an {@link Observable} so a UI or a test can subscribe to just what it needs. Values are relative to
+// "you", the local player.
 
-/** The step the game is currently waiting on. `toAct` in a {@link Snapshot} says whose input is expected. */
+/** The step the game is waiting on. `toAct` in a {@link Snapshot} says whose input is expected. */
 export type Phase =
     | "turn" // a player is choosing their main action
-    | "counter" // a one-off is pending; the responder may counter with a 2
-    | "resolveThree" // the Three player must pick a card from the scrap pile
-    | "resolveFour" // the Four's victim must discard two cards
-    | "resolveFive" // the Five player must discard one card (before drawing three)
-    | "resolveSeven" // the Seven player must play one of two revealed cards
+    | "reaction" // a one-off is pending; the responder may counter it
+    | "choice" // a resolving effect is waiting on a player's card selection
+    | "forcedPlay" // a Prophecy player must play one of the cards it revealed
     | "gameover"
 
-/** A point card on the field together with the Jacks stacked on it and who currently controls it. */
+/** A point card on the field together with the attachments (Thieves) on it and who currently controls it. */
 export type PointStackView = {
     card: Card
-    jacks: Card[]
+    attachments: Card[]
     owner: PlayerIndex
     controller: PlayerIndex
 }
 
-/** The pending one-off during a {@link Phase} of `"counter"`, as seen by either player. */
-export type PendingView = {
-    /** The one-off at the bottom of the stack (the effect that resolves if the chain nets out uncountered). */
-    oneOff: Card
-    /** Countering 2s played so far, oldest first. An odd count means the one-off is currently negated. */
-    counters: Card[]
-    /** The player who played the original one-off. */
-    player: PlayerIndex
-    /** The card the one-off targets, if any (a 9's or 2's target). Untargeted one-offs (incl. the 3) are null. */
-    target: Card | null
-}
+/** What the game is waiting on, projected for a viewer (hidden options appear as `null`). */
+export type PendingView =
+    | {
+          kind: "reaction"
+          /** The one-off at the bottom of the stack, whose effect fires if the chain nets out uncountered. */
+          oneOff: Card
+          /** Counters played so far, oldest first; an odd count means the one-off is currently negated. */
+          counters: Card[]
+          /** Who played the original one-off. */
+          player: PlayerIndex
+          /** The cards the one-off targets, if any. */
+          targets: Card[]
+      }
+    | {
+          kind: "choice"
+          chooser: PlayerIndex
+          source: "scrap" | "hand"
+          count: { min: number; max: number }
+          /** The cards available to pick, or `null` when they are hidden from the viewer. */
+          options: Card[] | null
+      }
+    | {
+          kind: "forcedPlay"
+          player: PlayerIndex
+          /** The revealed cards to choose from, or `null` when hidden from the viewer. */
+          cards: Card[] | null
+      }
 
 /** A complete, already-redacted view of the game for one player. Contains no information they may not see. */
 export type Snapshot = {
@@ -50,10 +64,10 @@ export type Snapshot = {
     pointsYou: number
     pointsOpp: number
     yourHand: Card[]
-    /** The opponent's hand, revealed only while you control a Glasses Eight; otherwise `null`. */
+    /** The opponent's hand, revealed only while you control a Third Eye; otherwise `null`. */
     oppHand: Card[] | null
     oppHandCount: number
-    /** Point stacks you control (including ones you stole with a Jack). */
+    /** Point stacks you control (including any you stole). */
     yourPoints: PointStackView[]
     /** Point stacks the opponent controls. */
     oppPoints: PointStackView[]
@@ -62,9 +76,7 @@ export type Snapshot = {
     scrap: Card[]
     deckCount: number
     pending: PendingView | null
-    /** The two cards a Seven revealed to you, while it is your turn to resolve it; otherwise `null`. */
-    sevenReveal: Card[] | null
-    /** A card of yours bounced by a 9 that you may not play on your next turn; otherwise `null`. */
+    /** A card of yours bounced by an Exile that you may not play on your next turn; otherwise `null`. */
     frozenCard: Card | null
     gameOver: boolean
     /** The winner once the game is over; `null` while playing, or for a stalemate draw. */
@@ -91,7 +103,6 @@ export class CuttleState {
     readonly scrap: Observable<Card[]>
     readonly deckCount: Observable<number>
     readonly pending: Observable<PendingView | null>
-    readonly sevenReveal: Observable<Card[] | null>
     readonly frozenCard: Observable<Card | null>
     readonly gameOver: Observable<boolean>
     readonly winner: Observable<PlayerIndex | null>
@@ -115,7 +126,6 @@ export class CuttleState {
         this.scrap = new Observable(initial.scrap)
         this.deckCount = new Observable(initial.deckCount)
         this.pending = new Observable(initial.pending)
-        this.sevenReveal = new Observable(initial.sevenReveal)
         this.frozenCard = new Observable(initial.frozenCard)
         this.gameOver = new Observable(initial.gameOver)
         this.winner = new Observable(initial.winner)
@@ -140,7 +150,6 @@ export class CuttleState {
         this.scrap.set(s.scrap)
         this.deckCount.set(s.deckCount)
         this.pending.set(s.pending)
-        this.sevenReveal.set(s.sevenReveal)
         this.frozenCard.set(s.frozenCard)
         this.gameOver.set(s.gameOver)
         this.winner.set(s.winner)

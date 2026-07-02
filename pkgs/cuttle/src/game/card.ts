@@ -1,70 +1,93 @@
-// The playing-card model for Cuttle: a standard 52-card deck with the rank/suit helpers the rules need
-// (point values, scuttle comparison) and a compact string id used to reference cards across the wire.
+// The card model for this Cuttle variant. There are no suits: a card's identity is its *kind* (one of the
+// thirteen named cards below), and the deck holds several physical copies of each kind, so every card also
+// carries a unique instance {@link CardId}. A card's `value` is both its point worth and its scuttle power;
+// the face cards (Thief, Warden, Sovereign) have no value and are never point cards.
 
-/** The four suits, listed from lowest to highest for scuttle tie-breaking. */
-export const SUITS = ["clubs", "diamonds", "hearts", "spades"] as const
+/** The thirteen card kinds. Each replaces a former rank; the deck contains {@link COPIES_PER_KIND} of each. */
+export type CardKind =
+    | "rebellion" // 1 — one-off: scrap all point cards
+    | "dispel" // 2 — one-off: counter a one-off, or scrap a permanent
+    | "exhume" // 3 — one-off: take a card from the scrap pile
+    | "gaslight" // 4 — one-off: opponent discards two
+    | "foresight" // 5 — one-off: discard one, draw three
+    | "cataclysm" // 6 — one-off: scrap all permanents
+    | "prophecy" // 7 — one-off: reveal the top two cards, play one
+    | "thirdEye" // 8 — permanent: see the opponent's hand
+    | "exile" // 9 — one-off: return a field card to hand, frozen next turn
+    | "champion" // 10 — point card only
+    | "thief" // J — attachment: steal control of a point card
+    | "warden" // Q — permanent: ward your other cards from targeting
+    | "sovereign" // K — permanent: lower your goal
 
-export type Suit = (typeof SUITS)[number]
-
-/**
- * A card's rank as a number: Ace is 1, numerals are their face value, Jack 11, Queen 12, King 13.
- * This doubles as the point value for point cards (ranks 1-10).
- */
-export type Rank = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13
-
-/** A single playing card. Identity is fully determined by `rank` + `suit`. */
-export type Card = {
-    readonly rank: Rank
-    readonly suit: Suit
-}
-
-/** A stable, human-readable id for a card, e.g. `"7H"`, `"10S"`, `"AC"`, `"KD"`. */
+/** A unique id for a physical card instance, e.g. `"champion#2"` (the third Champion dealt). */
 export type CardId = string
 
-const RANK_LETTERS: Record<number, string> = { 1: "A", 11: "J", 12: "Q", 13: "K" }
-const SUIT_LETTERS: Record<Suit, string> = { clubs: "C", diamonds: "D", hearts: "H", spades: "S" }
-const LETTER_SUITS: Record<string, Suit> = { C: "clubs", D: "diamonds", H: "hearts", S: "spades" }
-
-/** Returns the compact id of a card, e.g. `cardId({rank: 7, suit: "hearts"})` is `"7H"`. */
-export function cardId(card: Card): CardId {
-    const rank = RANK_LETTERS[card.rank] ?? String(card.rank)
-    return rank + SUIT_LETTERS[card.suit]
+/** A single physical card. `kind` gives its behaviour (via the effect registry); `id` is its instance. */
+export type Card = {
+    readonly id: CardId
+    readonly kind: CardKind
+    readonly name: string
+    /** Point worth and scuttle power; `null` for the face cards, which are never point cards. */
+    readonly value: number | null
 }
 
-/** Parses a {@link CardId} back into a {@link Card}, throwing on a malformed id. */
-export function parseCardId(id: CardId): Card {
-    const suit = LETTER_SUITS[id.slice(-1)]
-    if (!suit) throw new Error(`invalid card id (bad suit): ${id}`)
-    const rankPart = id.slice(0, -1)
-    const rank =
-        rankPart === "A" ? 1 : rankPart === "J" ? 11 : rankPart === "Q" ? 12 : rankPart === "K" ? 13 : Number(rankPart)
-    if (!Number.isInteger(rank) || rank < 1 || rank > 13) throw new Error(`invalid card id (bad rank): ${id}`)
-    return { rank: rank as Rank, suit }
+/** How many copies of each kind are in a full deck (mirrors the four-of-each-rank of a 52-card deck). */
+export const COPIES_PER_KIND = 4
+
+const KIND_DATA: Record<CardKind, { name: string; value: number | null }> = {
+    rebellion: { name: "Rebellion", value: 1 },
+    dispel: { name: "Dispel", value: 2 },
+    exhume: { name: "Exhume", value: 3 },
+    gaslight: { name: "Gaslight", value: 4 },
+    foresight: { name: "Foresight", value: 5 },
+    cataclysm: { name: "Cataclysm", value: 6 },
+    prophecy: { name: "Prophecy", value: 7 },
+    thirdEye: { name: "Third Eye", value: 8 },
+    exile: { name: "Exile", value: 9 },
+    champion: { name: "Champion", value: 10 },
+    thief: { name: "Thief", value: null },
+    warden: { name: "Warden", value: null },
+    sovereign: { name: "Sovereign", value: null },
 }
 
-/** A card is a "point card" (playable for points or as a scuttle) exactly when its rank is 1-10. */
+/** All card kinds, in a stable order. */
+export const KINDS = Object.keys(KIND_DATA) as CardKind[]
+
+/** The display name of a kind, e.g. `"Rebellion"`. */
+export function kindName(kind: CardKind): string {
+    return KIND_DATA[kind].name
+}
+
+/** Builds a single card instance of `kind` with the given copy number, assigning its `id`. */
+export function makeCard(kind: CardKind, copy: number): Card {
+    const { name, value } = KIND_DATA[kind]
+    return { id: `${kind}#${copy}`, kind, name, value }
+}
+
+/** A card can be played as a point card (or scuttle) exactly when it has a `value`. */
 export function isPointCard(card: Card): boolean {
-    return card.rank <= 10
+    return card.value !== null
 }
 
-/** The number of points a card is worth when controlled as a point card (0 for royals). */
+/** The points a card is worth as a point card (0 for the face cards). */
 export function pointValue(card: Card): number {
-    return isPointCard(card) ? card.rank : 0
+    return card.value ?? 0
 }
 
 /**
- * Whether `attacker` may scuttle `target`: a strictly higher rank wins, and on equal ranks the higher
- * suit wins (clubs < diamonds < hearts < spades). Only meaningful between two point cards.
+ * Whether `attacker` may scuttle `target`. A strictly greater value always wins; equal values win only
+ * when `equalRankScuttle` is set. Meaningful only between two point cards.
  */
-export function beats(attacker: Card, target: Card): boolean {
-    if (attacker.rank !== target.rank) return attacker.rank > target.rank
-    return SUITS.indexOf(attacker.suit) > SUITS.indexOf(target.suit)
+export function beats(attacker: Card, target: Card, equalRankScuttle: boolean): boolean {
+    if (attacker.value === null || target.value === null) return false
+    if (attacker.value > target.value) return true
+    return equalRankScuttle && attacker.value === target.value
 }
 
-/** Returns a fresh, ordered 52-card deck (index 0 is the top of the deck). */
+/** Returns a fresh, ordered deck of {@link COPIES_PER_KIND} copies of every kind (index 0 is the top). */
 export function makeDeck(): Card[] {
     const deck: Card[] = []
-    for (const suit of SUITS) for (let rank = 1 as number; rank <= 13; rank++) deck.push({ rank: rank as Rank, suit })
+    for (let copy = 0; copy < COPIES_PER_KIND; copy++) for (const kind of KINDS) deck.push(makeCard(kind, copy))
     return deck
 }
 
