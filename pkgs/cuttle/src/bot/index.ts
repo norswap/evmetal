@@ -1,0 +1,7 @@
+export type { Bot, BotOptions, ResolvedBotOptions } from "#src/bot/bot"
+export { resolveOptions } from "#src/bot/bot"
+export { type AttachOptions, attachBot, readSnapshot } from "#src/bot/driver"
+export { createHeuristicBot } from "#src/bot/heuristic"
+export { GOAL_BY_SOVEREIGNS, legalMoves, playableHand, playsForCard } from "#src/bot/legal"
+export { createRandomBot } from "#src/bot/random"
+export { cardDesirability, WEIGHTS } from "#src/bot/weights"
