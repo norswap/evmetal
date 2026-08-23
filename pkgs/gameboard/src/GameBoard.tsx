@@ -13,6 +13,7 @@ export function GameBoard(props: { children?: JSX.Element }): JSX.Element {
     return (
         <DragDropProvider
             onDragStart={event => board.handleDragStart(event)}
+            onDragMove={event => board.handleDragMove(event)}
             onDragEnd={event => board.handleDragEnd(event)}
             plugins={defaults =>
                 defaults.map(plugin =>
@@ -22,11 +23,14 @@ export function GameBoard(props: { children?: JSX.Element }): JSX.Element {
                 )
             }
         >
-            {/* CSS rule to hide parked cards placeholders (dragged out and excluded from the layout).
+            {/* Hide parked cards placeholders (dragged out and excluded from the layout).
                 Only required for clone placeholders that get hidden because of {@link CardSlotProps.maxDisplayed}.
                 This needs to live here because we need to hide the placeholder but not the actual card being dragged,
-                which requires selected on a dnd-kit CSS attribute. */}
+                which requires selection on a dnd-kit CSS attribute. */}
             <style>{".gb-card.gb-parked [data-dnd-placeholder] { visibility: hidden; }"}</style>
+
+            {/* Make `.gb-card` hug its content. :where so that consumer CSS can override (albeit not recommended). */}
+            <style>{":where(.gb-card) { width: fit-content; height: fit-content; }"}</style>
             <GameBoardContext.Provider value={board}>{props.children}</GameBoardContext.Provider>
         </DragDropProvider>
     )

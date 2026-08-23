@@ -19,16 +19,21 @@ This library implements UI game board logic for card games for Solid.js, built o
     - `layout` — controls how the slot lays out its cards, see below
     - `isDrag` (`true | false | "top"`) — whether cards may be dragged from the slot (`"top"` → only the top card may be
       dropped)
-    - `canDrag(cardId)` — additional predicate applied after `isDrag`
+    - `canDrag(cardId, stackIndex)` — additional predicate applied after `isDrag`
     - `isDrop` (`true | false | "top"`) — whether cards may be dropped on the slot (`"top"` → cards can only be dropped
       at the top)
-        - currently, we only support dropping cards at the top (`true` aliases to `"top"`)
-    - `canDrop(srcSlotId, cardId)` — additional predicate applied after `isDrop`
+    - `canDrop(srcSlotId, cardId, stackIndex)` — additional predicate applied after `isDrop`; `stackIndex` is the
+      insertion index.
     - `dragPlaceholder` (`"none" | "ghost" | "clone"`) — when dragging a card away, what is left behind in its location
         - This is purely visual: the card will still logically belong to its slot until dropped/moved elsewhere.
         - `"none"` — The card disappears from the source slot layout, as though it didn't contain it.
         - `"ghost"` — The space the card occupied is held but nothing is rendered.
         - `"clone"` — A live clone of the card is left behind.
+    - `dropPlaceholder` (`"ghost" | "clone" | (cardId) => JSX.Element`) — what the slot displays at the prospective
+      insertion position while a card hovers over it (see "Drop Positions" below)
+        - `"ghost"` (default) — An empty gap sized like the dragged card.
+        - `"clone"` — A fresh render of the dragged card's component.
+        - A function — renders the returned element in the gap.
 
 ## HTML/CSS Structure
 
@@ -67,7 +72,8 @@ which is the criteria.
     - Mess with this for other layout at your own risk.
     - The CSS variables `--gb-count` and `--gb-extra` are defined on this element. They respectively carry the
       number of layout card in this layout and the number of extra cards hidden because of `maxDisplayed`.
-    - This carries a `data-gb-count` attribute set to the number of layout cards.
+    - This carries `data-gb-count` and `data-gb-extra` attributes mirroring the two variables above, for use in
+      attribute selectors (which CSS variables can't do).
 
 - `.gb-card` divs — Per-DOM-card wrapper, where style rules can be applied.
     - Same comment. With `"FREE"`, you can apply CSS flex/grid item rules.
@@ -80,8 +86,13 @@ which is the criteria.
     - If this card is at the bottom of the layout cards, and there are extra cards hidden because of `maxDisplayed`,
       this gets the `.gb-cue-extra` class.
         - Use this to style a clue that the stack runs deeper.
-        - The staggered layouts draw a built clue via shadows (see below) unless disabled.
+        - The staggered layouts draw a built-in clue via shadows (see below) unless disabled.
     - If this card is a DOM card but not a layout card (see above), it gets the `.gb-parked` class.
+    - The drop placeholder (see "Drop Positions") is rendered as an extra `.gb-card` div carrying the
+      `data-gb-placeholder` attribute (and `data-gb-index` / `--gb-index` like any layout card, shifting the indices
+      of the cards above it). Style it via `[data-gb-placeholder]`.
+        - The attribute's value is the `dropPlaceholder` mode in effect: `"ghost"`, `"clone"`, or `"custom"` for a
+          render function. Match on it to style per mode, e.g. `[data-gb-placeholder="ghost"]`.
 
 - The draggable divs — One inside each `.gb-card`, this is the element that gets dragged, or replaced by a
   placeholder.
@@ -92,11 +103,34 @@ which is the criteria.
     - Both the dragged element and the placeholder are logically siblings in the DOM but dnd-kit sets the dragged
       element position to `"fixed"` and updates it to follow the cursor.
 
+## Drop Positions
+
+Cards can be dropped anywhere in a slot's stack (unless restricted with `isDrop: "top"`), including reordering within
+their own slot. While a card hovers over a valid slot:
+
+- The insertion position in a slot's stack is computed from the dragged card's visual center: we find the laid-out card
+  whose center is nearest to the center of the dragged card, and insert it before or after that card depending on the
+  stack's direction (whether stack-bottom-to-top visually runs left-to-right/right-to-left and/or
+  top-to-bottom/bottom-to-top).
+    - The direction itself is determined by measuring laid-out cards if there are at least 2 (which works for any
+      layout).
+      If there is only one, a fallback direction is used: staggered layouts derive it from their anchor corner and
+      offset,
+      `FREE` takes it from `dropDirection`.
+- A drop placeholder (a `.gb-card` with the `data-gb-placeholder` attribute) is laid out at that position; the other
+  cards part to make room, and the drop lands the card exactly where the placeholder showed.
+- With `maxDisplayed`, only the visible gaps can be targeted; the bottom-most visible gap inserts *below* the displayed
+  window (the card becomes an extra).
+
 ## Card Slot Layouts
 
 - `"FREE"` — the library applies no layout, the user is free to style as they see fit.
     - [Options](./src/layouts/free.ts)
         - `maxDisplayed` — the maximum amount of cards to display
+        - `dropDirection` — one of
+          `"LEFT" | "RIGHT" | "TOP" | "BOTTOM" | "TOP_LEFT" | "TOP_RIGHT" | "BOTTOM_LEFT" | "BOTTOM_RIGHT"`.
+          The direction in which the consumer CSS lays down the cards, named after where the bottom card (index 0)
+          sits (default `"LEFT"`); only used to disambiguate drop positions when a single card is visible.
 
 - `"STAGGER_{TL, TR, BL, BR}` — the cards as staggered on top of each other with a x and y offset
     - The top card appears visually on top, and is anchored to the named corner (Top Left, Top Right, Bottom Left,

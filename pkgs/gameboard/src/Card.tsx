@@ -33,23 +33,26 @@ export function Card(props: { cardId: CardId; display: CardDisplay; children?: J
         },
     })
     return (
-        <div
-            class="gb-card"
-            classList={{
-                "gb-cue-extra": props.display.carriesExtraCue,
-                "gb-bottom": props.display.isBottom,
-                "gb-parked": props.display.parked,
-            }}
-            data-gb-card-id={props.cardId}
-            data-gb-index={!props.display.parked ? props.display.index : null}
-            style={props.display.style}
-        >
-            {/* This div is the draggable one. It exists because dnd-kit doesn't play nicely with transforms on the
+        <>
+            {/* `.gb-card` fits its content via a CSS rule in GameBoard.tsx (specified there to make it overridable). */}
+            <div
+                class="gb-card"
+                classList={{
+                    "gb-cue-extra": props.display.carriesExtraCue,
+                    "gb-bottom": props.display.isBottom,
+                    "gb-parked": props.display.parked,
+                }}
+                data-gb-card-id={props.cardId}
+                data-gb-index={!props.display.parked ? props.display.index : null}
+                style={props.display.style}
+            >
+                {/* This div is the draggable one. It exists because dnd-kit doesn't play nicely with transforms on the
                 draggable elements, which we do apply. We also want to detach the dragged card from its classes and
                 attributes (which have to do with its rendering inside a slot). */}
-            <div style={{ width: "100%", height: "100%" }} ref={el => draggable.ref(el)}>
-                {props.children}
+                <div style={{ width: "100%", height: "100%" }} ref={el => draggable.ref(el)}>
+                    {props.children}
+                </div>
             </div>
-        </div>
+        </>
     )
 }

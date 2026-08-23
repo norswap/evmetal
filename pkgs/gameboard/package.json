@@ -32,6 +32,7 @@
         "lint": "bunx biome check",
         "lintfix": "bunx sort-package-json && bunx biome check --fix --unsafe",
         "make": "make",
+        "test": "bun test --reporter=dots",
         "typecheck": "tsc --noEmit"
     },
     "dependencies": {

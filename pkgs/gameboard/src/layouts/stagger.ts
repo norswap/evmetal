@@ -1,4 +1,5 @@
 import type { JSX } from "solid-js"
+import { staggerDropDirection } from "#src/dropLocation"
 import type { CardPlacement, LayoutView, ResolvedLayout } from "#src/layout"
 
 /** A layout that staggers cards towards the named corner. */
@@ -128,25 +129,27 @@ export function staggerLayout(l: SlotLayoutStagger): ResolvedLayout {
             }
         }
 
-        if (isAnchor) return { position: "relative", "z-index": index, ...cue }
+        const translate = `translate(calc(${dirX} * ${staggerX} * ${steps}), calc(${dirY} * ${staggerY} * ${steps}))`
 
-        const dx = `calc(${staggerX} * ${steps})`
-        const dy = `calc(${staggerY} * ${steps})`
+        // The anchor is usually the top card (steps 0, flush in the corner), but a drop placeholder above it can push
+        // it down the stagger — the translate reproduces its staggered position without perturbing its flow box.
+        if (isAnchor)
+            return {
+                position: "relative",
+                transform: steps > 0 ? translate : undefined,
+                "z-index": index,
+                ...cue,
+            }
+
         switch (kind) {
             case "STAGGER_TL":
-                return { ...base, top: 0, left: 0, transform: `translate(${dx}, ${dy})`, ...cue }
+                return { ...base, top: 0, left: 0, transform: translate, ...cue }
             case "STAGGER_TR":
-                return { ...base, top: 0, right: 0, transform: `translate(calc(-1 * ${dx}), ${dy})`, ...cue }
+                return { ...base, top: 0, right: 0, transform: translate, ...cue }
             case "STAGGER_BL":
-                return { ...base, bottom: 0, left: 0, transform: `translate(${dx}, calc(-1 * ${dy}))`, ...cue }
+                return { ...base, bottom: 0, left: 0, transform: translate, ...cue }
             case "STAGGER_BR":
-                return {
-                    ...base,
-                    bottom: 0,
-                    right: 0,
-                    transform: `translate(calc(-1 * ${dx}), calc(-1 * ${dy}))`,
-                    ...cue,
-                }
+                return { ...base, bottom: 0, right: 0, transform: translate, ...cue }
         }
     }
 
@@ -191,5 +194,11 @@ export function staggerLayout(l: SlotLayoutStagger): ResolvedLayout {
         }
     }
 
-    return { grow, maxDisplayed: l.maxDisplayed ?? 0, cardStyle, layoutStyle }
+    return {
+        grow,
+        maxDisplayed: l.maxDisplayed ?? 0,
+        dropDirection: staggerDropDirection(kind, staggerX, staggerY),
+        cardStyle,
+        layoutStyle,
+    }
 }

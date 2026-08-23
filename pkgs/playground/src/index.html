@@ -30,14 +30,52 @@
         }
 
         .gb-slot {
-            min-width: 160px;
-            min-height: 210px;
             padding: 24px;
             border: 2px dashed #bbb;
             border-radius: 10px;
             display: flex;
             align-items: center;
             justify-content: center;
+        }
+
+        /* Each slot below is sized to its largest possible content, so a drag never resizes it and never pushes
+           its neighbours around. The numbers come from: a 102x152 card (100x150 plus its 1px border), one extra entry
+           for the drop placeholder, and up to 3 shadow layers from the `cueExtra` overflow cue. */
+
+        /* Deck: 1 card + placeholder, 14px stagger, 3px cue -> 102 + 14 + 3*3 by 152 + 14 + 3*3. */
+        .demo-deck .gb-slot {
+            width: 125px;
+            height: 175px;
+        }
+
+        /* Hand, discard, locked: 4 cards + placeholder, 14px stagger, 5px cue -> 102 + 4*14 + 3*5 by 152 + 4*14 + 3*5. */
+        .demo-stack .gb-slot {
+            width: 173px;
+            height: 223px;
+        }
+
+        /* Stagger rows: 3 cards + placeholder, 118px x-stagger -> 102 + 3*118 by 152, the same width as a free row.
+           The cue shadows hang 15px out of the layout box, into the slot padding. */
+        .demo-stagger .gb-slot {
+            width: 456px;
+            height: 152px;
+            justify-content: flex-start;
+        }
+
+        /* Free rows: 4 cards of 102px with 16px gaps -> 4*102 + 3*16. More cards (or a drop placeholder on a full row)
+           scroll sideways instead of widening the slot. The extra 20px of height, taken out of the bottom padding, is
+           where the horizontal scrollbar goes (17px on the widest classic bars, plus room for the card shadow).
+           Pinning the row to the top (here and via `height` on `.gb-layout`) is what stops that scrollbar from moving
+           the cards: a classic scrollbar shortens the content area, and anything centered in it would jump up by half
+           the bar's thickness when the row starts to overflow. */
+        .demo-free .gb-slot {
+            width: 456px;
+            height: 172px;
+            padding: 32px 24px 12px;
+            align-items: flex-start;
+            justify-content: flex-start;
+            overflow-x: auto;
+            overflow-y: hidden;
         }
 
         .gb-slot.highlight-ok {
@@ -62,8 +100,16 @@
             cursor: grab;
         }
 
+        /* The drop-position ghost: an empty gap by default, outlined so the insertion point reads clearly. */
+        [data-gb-placeholder="ghost"] {
+            border: 2px dashed #7986cb;
+            border-radius: 8px;
+            background: rgba(121, 134, 203, 0.15);
+        }
+
         .demo-rows {
             display: flex;
+            flex-wrap: wrap;
             gap: 1.5rem;
             align-items: flex-start;
             margin-top: 1.5rem;
@@ -74,8 +120,27 @@
             filter: brightness(0.65);
         }
 
-        /* FREE layout: a horizontal row of cards, arranged purely in CSS. */
+        /* The clone shown at the drop position in the free clone row: a pale, washed-out preview of the card, with the
+           same dashed outline the empty gap ghost uses. This tells three things apart at a glance: a real card (solid
+           and coloured), the darkened clone the drag leaves behind, and this preview of where the card would land. */
+        .demo-free [data-gb-placeholder="clone"] {
+            border-radius: 8px;
+            outline: 2px dashed #7986cb;
+            outline-offset: -2px;
+            background: rgba(121, 134, 203, 0.15);
+        }
+
+        /* The fade goes on the card inside, not on the wrapper: a filter on the wrapper would drain the outline too. */
+        .demo-free [data-gb-placeholder="clone"] > * {
+            filter: grayscale(0.7);
+            opacity: 0.5;
+        }
+
+        /* FREE layout: a horizontal row of cards, arranged purely in CSS. `max-content` lets the row grow past the
+           slot width, which is what gives the slot something to scroll. */
         .demo-free .gb-layout {
+            width: max-content;
+            height: fit-content;
             display: flex;
             flex-direction: row;
             justify-content: flex-start;

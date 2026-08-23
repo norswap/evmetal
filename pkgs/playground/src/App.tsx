@@ -78,10 +78,11 @@ function Setup(): JSX.Element {
     return null
 }
 
-/** Layout shared by the three stagger-row slots: a horizontal 3-card window over 5 cards, with the overflow cue. */
+/** Layout shared by the three stagger-row slots: a horizontal 3-card window over 5 cards, with the overflow cue.
+ * The 118px stagger is the free rows' card pitch (102px card + 16px gap), so both rows line their cards up. */
 const staggerRowLayout: SlotLayout = {
     kind: "STAGGER_TR",
-    staggerX: "116px",
+    staggerX: "118px",
     staggerY: "0px",
     grow: true,
     maxDisplayed: 3,
@@ -90,20 +91,22 @@ const staggerRowLayout: SlotLayout = {
 
 const freeRowLayout: SlotLayout = { kind: "FREE" }
 
-/** Demo app exercising Step 2: layouts, drag rules, and a colour-based canDrop. */
+/** Demo app exercising layouts, drag rules, a colour-based canDrop, and drag & drop placeholders. */
 export function App(): JSX.Element {
     return (
         <main>
             <h1>Gameboard</h1>
             <ul>
                 <li>
-                    <b>First row</b>: tightly staggered layouts. All centered, all growing.
+                    <b>First row</b>: tightly staggered layouts. All centered, all growing. Every slot below is sized in
+                    CSS to its largest possible content, so no drag ever resizes or shifts a slot.
                     <ul>
                         <li>
-                            <b>Deck</b> — STAGGER_TL, max 1, max cue 3.
+                            <b>Deck</b> — STAGGER_TL, max 1, max cue 3, drops land on top only.
                         </li>
                         <li>
-                            <b>Discard</b> accepts only red cards — STAGGER_TL, max 4, max cue 3.
+                            <b>Discard</b> accepts only red cards — STAGGER_TR, max 4, max cue 3, ghost drag
+                            placeholder.
                         </li>
                         <li>
                             <b>Locked</b> can't be dragged out of — STAGGER_BR, max 4, max cue 3.
@@ -114,7 +117,13 @@ export function App(): JSX.Element {
                     <b>Second row — free rows</b>: FREE layouts using CSS flew to lay cards out in a row.
                     <ul>
                         <li>
-                            One per <em>none/clone/ghost</em> drag placeholder.
+                            One per <em>none/clone/ghost</em> drag placeholder. The clone slot also shows a clone as its
+                            drop placeholder, styled pale and outlined so it reads as a preview rather than a card (the
+                            others show the default gap ghost).
+                        </li>
+                        <li>
+                            No <em>maxDisplayed</em> here: the slot is sized for 4 cards and scrolls sideways beyond
+                            that.
                         </li>
                     </ul>
                 </li>
@@ -123,14 +132,15 @@ export function App(): JSX.Element {
                     cards out in a row.
                     <ul>
                         <li>
-                            One per <em>none/clone/ghost</em> drag placeholder — max 3, max cue 2.
+                            One per <em>none/clone/ghost</em> drag placeholder — max 3, max cue 3. The clone slot shows
+                            a custom translucent card as its drop placeholder.
                         </li>
                     </ul>
                 </li>
             </ul>
             <GameBoard>
                 <div class="demo-board">
-                    <div class="demo-col">
+                    <div class="demo-col demo-deck">
                         <span class="demo-label">Deck</span>
                         <CardSlot
                             id="deck"
@@ -141,9 +151,10 @@ export function App(): JSX.Element {
                                 cueExtra: { offsetX: "3px", offsetY: "3px", borderRadius: "8px" },
                             }}
                             isDrag="top"
+                            isDrop="top"
                         />
                     </div>
-                    <div class="demo-col">
+                    <div class="demo-col demo-stack">
                         <span class="demo-label">Hand</span>
                         <CardSlot
                             id="hand"
@@ -157,7 +168,7 @@ export function App(): JSX.Element {
                             isDrag="top"
                         />
                     </div>
-                    <div class="demo-col">
+                    <div class="demo-col demo-stack">
                         <span class="demo-label">Discard</span>
                         <CardSlot
                             id="discard"
@@ -169,10 +180,11 @@ export function App(): JSX.Element {
                                 grow: true,
                             }}
                             isDrag="top"
+                            dragPlaceholder="ghost"
                             canDrop={(_src, cardId) => cardMeta.get(cardId)?.color === "red"}
                         />
                     </div>
-                    <div class="demo-col">
+                    <div class="demo-col demo-stack">
                         <span class="demo-label">Locked</span>
                         <CardSlot
                             id="locked"
@@ -194,7 +206,13 @@ export function App(): JSX.Element {
                     </div>
                     <div class="demo-col demo-free demo-clone">
                         <span class="demo-label">Free row (clone)</span>
-                        <CardSlot id="free-clone" layout={freeRowLayout} isDrag={true} dragPlaceholder="clone" />
+                        <CardSlot
+                            id="free-clone"
+                            layout={freeRowLayout}
+                            isDrag={true}
+                            dragPlaceholder="clone"
+                            dropPlaceholder="clone"
+                        />
                     </div>
                     <div class="demo-col demo-free">
                         <span class="demo-label">Free row (ghost)</span>
@@ -202,17 +220,26 @@ export function App(): JSX.Element {
                     </div>
                 </div>
                 <div class="demo-rows">
-                    <div class="demo-col">
+                    <div class="demo-col demo-stagger">
                         <span class="demo-label">Stagger row (none)</span>
-                        <CardSlot id="stagger-none" layout={staggerRowLayout} isDrag="top" />
+                        <CardSlot id="stagger-none" layout={staggerRowLayout} />
                     </div>
-                    <div class="demo-col demo-clone">
+                    <div class="demo-col demo-stagger demo-clone">
                         <span class="demo-label">Stagger row (clone)</span>
-                        <CardSlot id="stagger-clone" layout={staggerRowLayout} isDrag="top" dragPlaceholder="clone" />
+                        <CardSlot
+                            id="stagger-clone"
+                            layout={staggerRowLayout}
+                            dragPlaceholder="clone"
+                            dropPlaceholder={cardId => (
+                                <div class="demo-card" style={{ opacity: 0.4 }}>
+                                    {cardMeta.get(cardId)?.label}
+                                </div>
+                            )}
+                        />
                     </div>
-                    <div class="demo-col">
+                    <div class="demo-col demo-stagger">
                         <span class="demo-label">Stagger row (ghost)</span>
-                        <CardSlot id="stagger-ghost" layout={staggerRowLayout} isDrag="top" dragPlaceholder="ghost" />
+                        <CardSlot id="stagger-ghost" layout={staggerRowLayout} dragPlaceholder="ghost" />
                     </div>
                 </div>
                 <Setup />

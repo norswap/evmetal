@@ -1,4 +1,5 @@
 import type { JSX } from "solid-js"
+import type { Direction } from "#src/dropLocation"
 import { freeLayout, type SlotLayoutFree } from "#src/layouts/free"
 import { type SlotLayoutStagger, staggerLayout } from "#src/layouts/stagger"
 
@@ -36,6 +37,9 @@ export interface ResolvedLayout {
     readonly grow: boolean
     /** Cap on how many cards are rendered; 0 for no cap. */
     readonly maxDisplayed: number
+    /** Direction pointing toward increasing card indices, used as the fallback for computing drop positions when it
+     * can't be measured from the laid-out cards (fewer than two visible). See {@link DropDirection}. */
+    readonly dropDirection: Direction
     /** Inline style positioning a card within the slot's `.gb-layout`, including the built-in `.gb-cue-extra` cue. */
     cardStyle(p: CardPlacement): JSX.CSSProperties
     /** Style for the `.gb-layout` container the cards live in. */
