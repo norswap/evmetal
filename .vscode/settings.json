@@ -1,3 +1,5 @@
 {
-    "typescript.tsdk": "node_modules/typescript/lib"
+    // TS 7 ships a native LSP server (no tsserver), driven by the "TypeScript Native Preview" extension.
+    // Keep this path relative! The extension's "use workspace version" prompt rewrites it to an absolute path.
+    "typescript.native-preview.tsdk": "node_modules/typescript/lib"
 }
