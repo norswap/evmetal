@@ -36,5 +36,6 @@
     },
     "peerDependencies": {
         "typescript": "catalog:"
-    }
+    },
+    "//dependencies": "babel pinned to 7.x: babel-preset-solid peers on ^7.0.0"
 }

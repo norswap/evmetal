@@ -18,7 +18,7 @@
     },
     "dependencies": {
         "@norswap/utils": "workspace:",
-        "viem": "^2.51.2"
+        "viem": "^2.55.16"
     },
     "devDependencies": {
         "@bunup/dts": "catalog:",
