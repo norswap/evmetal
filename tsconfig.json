@@ -1,0 +1,14 @@
+// IDE support for root-level scripts (not part of any package, not built).
+{
+    "extends": ["./shared/tsconfig.base.json"],
+    "include": ["scripts"],
+    "compilerOptions": {
+        // The base config emits .d.ts files for package builds; scripts are run directly by Bun and emit nothing.
+        "composite": false,
+        "declaration": false,
+        "declarationMap": false,
+        "isolatedDeclarations": false,
+        "emitDeclarationOnly": false,
+        "noEmit": true
+    }
+}

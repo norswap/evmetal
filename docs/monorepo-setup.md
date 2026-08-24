@@ -55,10 +55,70 @@ To be compatible with devcontainers (see below) worktrees need to use relative p
 can also run `git config worktree.useRelativePaths` so that your worktree commands will create worktrees with relative
 paths by default.
 
-It's recommended to use [git-branchless] to manage worktree branches so that they can be stacked on top of each other
-and easily rebased, even in the presence of history editing.
+## Stacking Branches
 
-[git-branchless]: https://github.com/arxanas/git-branchless
+Branches can be stacked on top of each other and easily rebased (even in the presence of history editing).
+
+Our solution is hybrid: it wraps [gh stack], which gives us compatibility with Github's stacked PRs, but heavily
+overrides its behaviour to work around its limitations.
+
+[gh stack]: https://github.com/github/gh-stack
+
+In particular, `gh stack` does not work with branches checked out in other worktrees. It also creates perfectly
+avoidable
+merge conflicts when editing history in a branch that has branches stacked over it.
+
+A "stack" is a series of branches whose stacked on top of each other. In a settled state (after "restacking"), there is
+a linear history from the bottom branch (the "trunk") running through every branch on top of it in order. Each branch
+record its "base", which in a settled state is the tip of the branch underneath it.
+
+Forking is not really supported (i.e. stacking two branches onto the same bottom branch): it is achievable by having two
+stacks, e.g. `A <- B <- C` and `B <- D`. However, restacking via gh does not automatically update both stacks. If
+restacking while `A` is checked out, `D` will not be updated. If restacking when `B` is checked out, `gh` will ask to
+choose which stack to restack, as `B` is part of two stacks. Implementing real forking in our wrapper is future work,
+although on github.com it will always show as separate stacks (e.g. `A <- B <- C` and `B <- D`, not `A <- B <- D`)
+
+Each branch can be furthered (or its history edited) independently, then restaking will replay the commits from each
+branch (between the recorded (=old) base and the branch's tip) onto the new tip of the branch underneath it.
+
+This is not how `gh stack` usually works, it uses the git merge-base algorithm instead of replaying onto the new tip of
+the branch underneath, and thus fails hard in the presence of history editing. The behaviour we implement is similar to
+[Graphite] stacking, which we avoid because it requires a subscription for team usage. We do however leverage `gh stack`
+to record a branch's base.
+
+[Graphite]: https://graphite.com/
+
+Use these makefile commands for stacking:
+
+- `make stack-add b="<branch> ..."` — stacks the listed branches (bottom to top) on top of `on=<base>` (defaults to
+  `master`). If `on=` is the top branch of an existing stack, that stack is extended with the
+  new branches instead. Extending requires the stack to be settled (no branch pending a rebase) — run `make restack`
+  first if needed.
+- `make restack` (alias `stack-restack`) — cascading-rebase of the current stack. `args=<args>` accepts
+  `--downstack`/`--upstack` (only rebase from the trunk up to the current branch / from the current branch to the top)
+  and `--preserve-dates`; `remote=<name>` selects the remote (defaults to `origin`).
+- `make stack-drop` — remove the current stack from local tracking. Branches, worktrees and PRs are untouched; the
+  stack can be recreated with `make stack-add` (a later sync/submit reconnects to the existing PRs).
+- `make restack-continue` / `make restack-abort` — on a rebase conflict, `restack` (or `stack-sync`) stops
+  without restoring anything and records its state. Resolve the conflict at the repository root (`git add` the fixed
+  files), then `restack-continue` finishes the run; `restack-abort` restores every branch and worktree to its
+  pre-restack state. All other stack commands refuse to run while a restack is paused.
+- `make stack-sync` — sync the current stack with the remote (wraps `gh stack sync`).
+- `make stack-view` — view a stack (wraps `gh stack view`, extra args via `args=<args>`, e.g. `args=--short`).
+- `make stack-push` — push the stack's branches without creating PRs (wraps `gh stack push`).
+- `make stack-submit` — push the stack's branches and create/update their PRs (wraps `gh stack submit`).
+
+For `stack-push` and `stack-submit`, pass `trunk=1` (or `yes`) to also push the trunk when it is ahead of the remote
+(fast-forward only, never forced) — useful in solo-dev mode where the trunk is pushed directly rather than moved via
+PR merges.
+
+These commands can be run from the root of any worktree. The current stack is always determined by the invoking
+worktree's checked out branch; when that is ambiguous (e.g. running from the trunk with several stacks), you are
+prompted to pick one (interactive terminals only — non-interactive runs refuse instead).
+
+Generally do not manually (via `git`) rebase the branches of a stack. However, doing rebase on the branch directly below
+the current branch should be fine, but only if the history of the bottom branch was not edited. All other rebases carry
+risk of breaking the system.
 
 ## Devcontainer (for agent isolation)
 

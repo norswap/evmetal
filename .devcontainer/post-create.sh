@@ -27,5 +27,7 @@ ln -sf "$HOME/.claude/.claude.json" "$HOME/.claude.json"
 # The node_modules volume is shared across worktrees and holds each tree's platform-specific deps.
 sudo chown vscode:vscode "$(pwd)/node_modules_volume"
 
+gh extension install github/gh-stack
+
 # Install project dependencies (also creates this tree's node_modules symlink into the volume).
 make setup

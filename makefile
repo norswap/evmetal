@@ -129,6 +129,49 @@ trees: ## List all worktrees.
 .PHONY: trees
 
 ########################################################################################################################
+# STACKED BRANCHES
+
+stack-add: ## Stack b="<branch> ..." (bottom to top) on top of on=<base> (default master); extends the stack if on= is its top.
+	@if [ -z "$(b)" ]; then echo "Usage: make stack-add b=<branch> [on=<base>]"; exit 1; fi
+	@$(REPO)/scripts/gh-stack-wt.ts init $(or $(on),master) $(b)
+.PHONY: stack-add
+
+restack: ## Cascading-rebase the current stack. Optional: args=<args> accepts --downstack/--upstack/--preserve-dates; remote=<name>.
+	@$(REPO)/scripts/gh-stack-wt.ts rebase $(if $(remote),--remote $(remote)) $(args)
+.PHONY: restack
+
+stack-restack: restack ## Alias for restack.
+.PHONY: stack-restack
+
+restack-continue: ## Resume a restack paused on a rebase conflict (after resolving & staging the fixes).
+	@$(REPO)/scripts/gh-stack-wt.ts continue
+.PHONY: restack-continue
+
+restack-abort: ## Abort a paused restack, restoring all branches and worktrees to their pre-restack state.
+	@$(REPO)/scripts/gh-stack-wt.ts abort
+.PHONY: restack-abort
+
+stack-sync: ## Sync the current stack with the remote (equivalent to gh stack sync); Optional: remote=<name>.
+	@$(REPO)/scripts/gh-stack-wt.ts sync $(if $(remote),--remote $(remote))
+.PHONY: stack-sync
+
+stack-drop: ## Remove the current stack from local tracking (branches, worktrees and PRs are untouched).
+	@$(REPO)/scripts/gh-stack-wt.ts drop
+.PHONY: stack-drop
+
+stack-view: ## View a stack (equivalent to gh stack view, extra args via args=<args>).
+	@$(REPO)/scripts/gh-stack-wt.ts view $(args)
+.PHONY: stack-view
+
+stack-push: ## Push the stack's branches without creating PRs (gh stack push); trunk=1 (or yes) also pushes the trunk (fast-forward only).
+	@$(REPO)/scripts/gh-stack-wt.ts push $(if $(filter 1 yes,$(trunk)),--push-trunk) $(args)
+.PHONY: stack-push
+
+stack-submit: ## Push the stack's branches and create/update their PRs (gh stack submit); trunk=1 (or yes) also pushes the trunk (fast-forward only).
+	@$(REPO)/scripts/gh-stack-wt.ts submit $(if $(filter 1 yes,$(trunk)),--push-trunk) $(args)
+.PHONY: stack-submit
+
+########################################################################################################################
 # DEVCONTAINER
 
 define devcontainer
